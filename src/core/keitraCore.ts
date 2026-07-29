@@ -7,9 +7,11 @@ import { EventRepository } from "./db/repositories/eventRepository.js";
 import { MessageRepository } from "./db/repositories/messageRepository.js";
 import { SessionRepository } from "./db/repositories/sessionRepository.js";
 import { RepositoryRepository } from "./db/repositories/repositoryRepository.js";
+import { SkillRepository } from "./db/repositories/skillRepository.js";
 import { TaskService } from "./tasks/taskService.js";
 import { MessageService } from "./tasks/messageService.js";
 import { TaskWorktreeCoordinator } from "./git/taskWorktreeCoordinator.js";
+import { SkillService } from "./skills/skillService.js";
 
 export interface KeitraPaths {
   dataDir: string;
@@ -36,11 +38,18 @@ export class KeitraCore {
   readonly messages: MessageRepository;
   readonly sessions: SessionRepository;
   readonly repositories: RepositoryRepository;
+  readonly skills: SkillRepository;
   readonly taskService: TaskService;
   readonly messageService: MessageService;
   readonly taskWorktrees: TaskWorktreeCoordinator;
+  readonly skillService: SkillService;
 
-  private constructor(paths: KeitraPaths, config: KeitraConfig, db: KeitraDatabase) {
+  private constructor(
+    paths: KeitraPaths,
+    config: KeitraConfig,
+    db: KeitraDatabase,
+    skillsDir?: string,
+  ) {
     this.paths = paths;
     this.config = config;
     this.db = db;
@@ -49,28 +58,33 @@ export class KeitraCore {
     this.messages = new MessageRepository(db);
     this.sessions = new SessionRepository(db);
     this.repositories = new RepositoryRepository(db);
+    this.skills = new SkillRepository(db);
     this.taskService = new TaskService(this.tasks, this.events);
     this.messageService = new MessageService(this.messages, this.events);
+    this.skillService = new SkillService(this.skills, this.events);
     this.taskWorktrees = new TaskWorktreeCoordinator(
       this.taskService,
       this.tasks,
       this.events,
       config,
+      undefined,
+      this.skillService,
+      skillsDir,
     );
   }
 
-  static init(dataDir?: string): KeitraCore {
+  static init(dataDir?: string, skillsDir?: string): KeitraCore {
     const paths = resolvePaths(dataDir);
     const config = writeDefaultConfig(paths.configPath, paths.dataDir);
     const db = openDatabase(paths.dbPath);
-    return new KeitraCore(paths, config, db);
+    return new KeitraCore(paths, config, db, skillsDir);
   }
 
-  static open(dataDir?: string): KeitraCore {
+  static open(dataDir?: string, skillsDir?: string): KeitraCore {
     const paths = resolvePaths(dataDir);
     const config = loadConfig(paths.configPath, paths.dataDir);
     const db = openDatabase(paths.dbPath);
-    return new KeitraCore(paths, config, db);
+    return new KeitraCore(paths, config, db, skillsDir);
   }
 
   close(): void {

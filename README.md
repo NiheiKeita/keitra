@@ -81,3 +81,24 @@ no-op) and safe against a dirty repository (uncommitted changes in the main
 checkout don't block creating a worktree elsewhere). Per-repository settings
 (`base_branch`, `default_skills`, `path_rules`) live in
 `<repo>/.keitra/repository.yaml`.
+
+## Phase 5: skill management and injection
+
+```bash
+npm run build
+node dist/cli.js skill:list                      # loads skills/**/*.md, prints the catalog
+node dist/cli.js task:create "Fix login bug" --repo-path /path/to/repo
+# -> if the repo's .keitra/repository.yaml lists default_skills, they are
+#    attached automatically and written into the new worktree's .keitra/
+node dist/cli.js skill:attach <task-id> <skill-name> -r "why"
+node dist/cli.js skill:detach <task-id> <skill-name> -r "why"
+```
+
+Skills are Markdown files with YAML frontmatter (`skills/common/typescript-style.md`
+is a working example). `skillSelector` picks skills in priority order —
+explicit user selection, then the repository's `default_skills`, then
+`path_rules` matched against changed files — without duplicates. Every
+attach/detach is recorded in `task_skills` (full history, nothing is deleted)
+and emits `SKILL_ATTACHED`/`SKILL_DETACHED` events. `skillInjector` writes
+`.keitra/task.md`, `.keitra/runtime-instructions.md`, and one file per
+attached skill into the task's worktree.

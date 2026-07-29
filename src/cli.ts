@@ -1,9 +1,15 @@
 #!/usr/bin/env node
 import { Command } from "commander";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { KeitraCore } from "./core/keitraCore.js";
 import { runDoctor } from "./core/doctor.js";
 import { ClaudeCodeAdapter } from "./core/agent/adapters/claudeCodeAdapter.js";
 import type { SessionUpdate } from "./core/agent/acpSchemas.js";
+
+// `src/cli.ts` and its compiled `dist/cli.js` are both direct children of the
+// package root, so `<here>/../skills` resolves to `<root>/skills` either way.
+const DEFAULT_SKILLS_DIR = join(dirname(fileURLToPath(import.meta.url)), "..", "skills");
 
 const program = new Command();
 
@@ -75,6 +81,7 @@ program
   .option("--data-dir <path>", "override the data directory (default: ~/.keitra)")
   .option("--repo-path <path>", "repository path (default: cwd)", process.cwd())
   .option("--no-worktree", "skip creating a git worktree/branch for this task")
+  .option("--skills-dir <path>", "override the skills directory", DEFAULT_SKILLS_DIR)
   .action(
     async (
       title: string,
@@ -84,9 +91,10 @@ program
         dataDir?: string;
         repoPath: string;
         worktree: boolean;
+        skillsDir: string;
       },
     ) => {
-      const core = KeitraCore.open(opts.dataDir);
+      const core = KeitraCore.open(opts.dataDir, opts.skillsDir);
       const repo = core.repositories.ensure(opts.repoPath, opts.repoPath.split("/").pop() ?? "repo");
       const newTask = {
         repositoryId: repo.id,
@@ -160,5 +168,51 @@ program
       core.close();
     },
   );
+
+program
+  .command("skill:list")
+  .description("List the skill catalog (loaded from the skills/ directory)")
+  .option("--skills-dir <path>", "override the skills directory", DEFAULT_SKILLS_DIR)
+  .option("--data-dir <path>", "override the data directory (default: ~/.keitra)")
+  .action((opts: { skillsDir: string; dataDir?: string }) => {
+    const core = KeitraCore.open(opts.dataDir);
+    core.skillService.syncCatalog(opts.skillsDir);
+    for (const skill of core.skillService.listCatalog()) {
+      console.log(`${skill.name}  ${skill.description}`);
+    }
+    core.close();
+  });
+
+program
+  .command("skill:attach")
+  .description("Attach a skill to a task")
+  .argument("<taskId>", "task id")
+  .argument("<skillName>", "skill name")
+  .option("-r, --reason <text>", "why this skill is being attached")
+  .option("--data-dir <path>", "override the data directory (default: ~/.keitra)")
+  .action((taskId: string, skillName: string, opts: { reason?: string; dataDir?: string }) => {
+    const core = KeitraCore.open(opts.dataDir);
+    core.skillService.attach(taskId, skillName, { source: "user", reason: opts.reason, actor: "user" });
+    console.log(`Attached '${skillName}' to task ${taskId}`);
+    core.close();
+  });
+
+program
+  .command("skill:detach")
+  .description("Detach a skill from a task")
+  .argument("<taskId>", "task id")
+  .argument("<skillName>", "skill name")
+  .option("-r, --reason <text>", "why this skill is being detached")
+  .option("--data-dir <path>", "override the data directory (default: ~/.keitra)")
+  .action((taskId: string, skillName: string, opts: { reason?: string; dataDir?: string }) => {
+    const core = KeitraCore.open(opts.dataDir);
+    const result = core.skillService.detach(taskId, skillName, { actor: "user", reason: opts.reason });
+    if (!result) {
+      console.log(`'${skillName}' was not attached to task ${taskId}`);
+    } else {
+      console.log(`Detached '${skillName}' from task ${taskId}`);
+    }
+    core.close();
+  });
 
 program.parseAsync(process.argv);

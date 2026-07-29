@@ -5,6 +5,10 @@ import type { EventRepository } from "../db/repositories/eventRepository.js";
 import type { KeitraConfig } from "../config/configLoader.js";
 import { loadRepositoryConfig } from "../config/repositoryConfig.js";
 import { WorktreeManager, branchNameFor, worktreePathFor } from "./worktreeManager.js";
+import type { SkillService } from "../skills/skillService.js";
+import { loadSkills } from "../skills/skillLoader.js";
+import { selectSkills } from "../skills/skillSelector.js";
+import { injectSkills } from "../skills/skillInjector.js";
 
 /**
  * Wires task creation/cancellation to worktree creation/removal, per Phase 4's
@@ -18,10 +22,12 @@ export class TaskWorktreeCoordinator {
     private readonly events: EventRepository,
     private readonly config: KeitraConfig,
     private readonly worktrees: WorktreeManager = new WorktreeManager(),
+    private readonly skillService?: SkillService,
+    private readonly skillsDir?: string,
   ) {}
 
   async createTaskWithWorktree(
-    input: NewTask & { repoPath: string; repoName?: string },
+    input: NewTask & { repoPath: string; repoName?: string; explicitSkills?: string[] },
     actor = "user",
   ): Promise<Task> {
     const task = this.taskService.create(input, actor);
@@ -47,6 +53,26 @@ export class TaskWorktreeCoordinator {
       actor,
       data: { branchName, worktreePath, baseBranch: repoConfig.base_branch },
     });
+
+    if (this.skillService && this.skillsDir) {
+      const catalog = loadSkills(this.skillsDir);
+      const selected = selectSkills({
+        explicit: input.explicitSkills,
+        repositoryConfig: repoConfig,
+      });
+      const attachedSkills = [];
+      for (const s of selected) {
+        this.skillService.attach(task.id, s.skillName, {
+          source: s.source,
+          reason: s.reason,
+          actor,
+        });
+        const skill = catalog.find((c) => c.name === s.skillName);
+        if (skill) attachedSkills.push(skill);
+      }
+      injectSkills(worktreePath, updated, attachedSkills);
+    }
+
     return updated;
   }
 
