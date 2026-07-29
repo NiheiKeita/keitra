@@ -14,10 +14,23 @@ export interface PromptResult {
   stopReason: string;
 }
 
-export type PermissionOption = { optionId: string; [key: string]: unknown };
+export type PermissionOption = {
+  optionId: string;
+  /** e.g. "allow_always" | "allow_once" | "reject_once" — see docs/acp-observed-schema.md #6. */
+  kind?: string;
+  name?: string;
+  [key: string]: unknown;
+};
 
 export interface PermissionRequest {
   options: PermissionOption[];
+  sessionId?: string;
+  toolCall?: {
+    toolCallId: string;
+    title?: string;
+    rawInput?: { command?: string; [key: string]: unknown };
+    [key: string]: unknown;
+  };
   [key: string]: unknown;
 }
 

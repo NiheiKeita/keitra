@@ -188,9 +188,40 @@ Final response (turn ended):
 {"jsonrpc":"2.0","id":N,"result":{"outcome":{"outcome":"selected","optionId":"..."}}}
 ```
 
-**TODO**: 破壊的な操作（例: `rm`）を伴うプロンプトで実際に
-`session/request_permission` のペイロードを取得し、このドキュメントを更新する。
-Phase 7 の承認フロー実装前に必ず実測すること。
+**実測結果 (Phase 7 着手前)**: `rm` でファイルを削除させるプロンプトを送ったところ、
+実際に次のペイロードが飛んできた:
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 0,
+  "method": "session/request_permission",
+  "params": {
+    "options": [
+      { "kind": "allow_always", "name": "Always Allow", "optionId": "allow_always" },
+      { "kind": "allow_once", "name": "Allow", "optionId": "allow" },
+      { "kind": "reject_once", "name": "Reject", "optionId": "reject" }
+    ],
+    "sessionId": "...",
+    "toolCall": {
+      "toolCallId": "toolu_...",
+      "rawInput": { "command": "rm throwaway.txt", "description": "Delete throwaway.txt file" },
+      "title": "`rm throwaway.txt`"
+    }
+  }
+}
+```
+
+重要な点:
+- `options[].kind` は `allow_always` / `allow_once` / `reject_once` の3種
+  （既知の値。他のkindがある可能性はあるが未確認）
+- `toolCall.rawInput.command` にBashツールの場合の実際のコマンド文字列が入る。
+  承認ポリシー（自動承認 or 要承認）の判定にはこれを使う
+- クライアントの応答は `{outcome:{outcome:"selected", optionId:"..."}}` で、
+  `optionId` は `options` の中から選ぶ（`allow` を選べば1回だけ許可、
+  `allow_always` を選ぶとエージェント側がそのセッション内で以降同種の操作を
+  自動許可するようになる —Keitraの自動承認ポリシーでは常に `allow`（1回限り）
+  を選び、`allow_always` は使わない。判断はKeitra側のポリシーで毎回行うため）
 
 ## 6. `session/set_mode` (request → response) — Phase 6 着手前に実測
 

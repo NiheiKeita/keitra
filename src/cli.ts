@@ -8,6 +8,9 @@ import { ClaudeCodeAdapter } from "./core/agent/adapters/claudeCodeAdapter.js";
 import type { SessionUpdate } from "./core/agent/acpSchemas.js";
 import { SecretaryFlow } from "./core/secretary/secretaryFlow.js";
 import { SecretaryPlanError } from "./core/secretary/secretary.js";
+import { ApprovalService } from "./core/approvals/approvalService.js";
+import { TaskCompletionCoordinator } from "./core/completion/taskCompletionCoordinator.js";
+import { MacNotifier } from "./core/notify/macNotifier.js";
 
 // `src/cli.ts` and its compiled `dist/cli.js` are both direct children of the
 // package root, so `<here>/../skills` resolves to `<root>/skills` either way.
@@ -228,6 +231,18 @@ program
     const core = KeitraCore.open(opts.dataDir, opts.skillsDir);
     const repo = core.repositories.ensure(opts.repoPath, opts.repoPath.split("/").pop() ?? "repo");
     const secretarySkillPath = join(opts.skillsDir, "secretary", "secretary.md");
+    const notifier = new MacNotifier();
+    const approvalService = new ApprovalService(core.approvals, core.events, core.taskService, notifier);
+    const completionCoordinator = new TaskCompletionCoordinator(
+      core.taskService,
+      core.messageService,
+      core.events,
+      core.approvals,
+      core.commands,
+      notifier,
+      () => new ClaudeCodeAdapter({ logsDir: core.paths.logsDir }),
+      secretarySkillPath,
+    );
 
     const flow = new SecretaryFlow(
       core.taskService,
@@ -238,6 +253,8 @@ program
       () => new ClaudeCodeAdapter({ logsDir: core.paths.logsDir }),
       () => new ClaudeCodeAdapter({ logsDir: core.paths.logsDir }),
       secretarySkillPath,
+      approvalService,
+      completionCoordinator,
     );
 
     console.log("Secretary is planning...");
@@ -263,6 +280,48 @@ program
     } finally {
       core.close();
     }
+  });
+
+program
+  .command("approval:list")
+  .description("List pending approvals for a task")
+  .argument("<taskId>", "task id")
+  .option("--data-dir <path>", "override the data directory (default: ~/.keitra)")
+  .action((taskId: string, opts: { dataDir?: string }) => {
+    const core = KeitraCore.open(opts.dataDir);
+    const pending = core.approvals.listPending(taskId);
+    if (pending.length === 0) {
+      console.log("No pending approvals.");
+    }
+    for (const approval of pending) {
+      const title = (approval.request as { toolCall?: { title?: string } }).toolCall?.title ?? "(unknown)";
+      console.log(`${approval.id}  ${title}  (requested ${approval.createdAt})`);
+    }
+    core.close();
+  });
+
+program
+  .command("approval:grant")
+  .description("Grant a pending approval, letting the blocked agent proceed")
+  .argument("<approvalId>", "approval id (from approval:list)")
+  .option("--data-dir <path>", "override the data directory (default: ~/.keitra)")
+  .action((approvalId: string, opts: { dataDir?: string }) => {
+    const core = KeitraCore.open(opts.dataDir);
+    const approval = core.approvals.decide(Number(approvalId), "granted");
+    console.log(`Approval ${approval.id} granted.`);
+    core.close();
+  });
+
+program
+  .command("approval:deny")
+  .description("Deny a pending approval; the agent will be told its request was rejected")
+  .argument("<approvalId>", "approval id (from approval:list)")
+  .option("--data-dir <path>", "override the data directory (default: ~/.keitra)")
+  .action((approvalId: string, opts: { dataDir?: string }) => {
+    const core = KeitraCore.open(opts.dataDir);
+    const approval = core.approvals.decide(Number(approvalId), "denied");
+    console.log(`Approval ${approval.id} denied.`);
+    core.close();
   });
 
 program.parseAsync(process.argv);

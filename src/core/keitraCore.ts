@@ -8,6 +8,8 @@ import { MessageRepository } from "./db/repositories/messageRepository.js";
 import { SessionRepository } from "./db/repositories/sessionRepository.js";
 import { RepositoryRepository } from "./db/repositories/repositoryRepository.js";
 import { SkillRepository } from "./db/repositories/skillRepository.js";
+import { ApprovalRepository } from "./db/repositories/approvalRepository.js";
+import { CommandRepository } from "./db/repositories/commandRepository.js";
 import { TaskService } from "./tasks/taskService.js";
 import { MessageService } from "./tasks/messageService.js";
 import { TaskWorktreeCoordinator } from "./git/taskWorktreeCoordinator.js";
@@ -39,6 +41,8 @@ export class KeitraCore {
   readonly sessions: SessionRepository;
   readonly repositories: RepositoryRepository;
   readonly skills: SkillRepository;
+  readonly approvals: ApprovalRepository;
+  readonly commands: CommandRepository;
   readonly taskService: TaskService;
   readonly messageService: MessageService;
   readonly taskWorktrees: TaskWorktreeCoordinator;
@@ -59,6 +63,8 @@ export class KeitraCore {
     this.sessions = new SessionRepository(db);
     this.repositories = new RepositoryRepository(db);
     this.skills = new SkillRepository(db);
+    this.approvals = new ApprovalRepository(db);
+    this.commands = new CommandRepository(db);
     this.taskService = new TaskService(this.tasks, this.events);
     this.messageService = new MessageService(this.messages, this.events);
     this.skillService = new SkillService(this.skills, this.events);

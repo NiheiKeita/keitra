@@ -103,4 +103,32 @@ export class Secretary {
       await this.adapter.stop();
     }
   }
+
+  /** Asks the secretary to write a completion summary (plain prose, per the skill's "完了報告の形式"). */
+  async summarize(context: string, opts: { cwd: string }): Promise<string> {
+    await this.adapter.initialize();
+    const { sessionId } = await this.adapter.newSession({ cwd: opts.cwd });
+    this.adapter.onPermissionRequest(async (req) => {
+      const first = req.options[0];
+      return first ? { outcome: "selected", optionId: first.optionId } : { outcome: "cancelled" };
+    });
+
+    let buffer = "";
+    this.adapter.onUpdate(sessionId, (update) => {
+      if (update.sessionUpdate === "agent_message_chunk") {
+        const content = (update as { content?: { text?: string } }).content;
+        buffer += content?.text ?? "";
+      }
+    });
+
+    try {
+      await this.adapter.prompt(
+        sessionId,
+        [this.secretarySkillBody, "", "---", "", "## 完了報告の依頼", "", context].join("\n"),
+      );
+      return buffer;
+    } finally {
+      await this.adapter.stop();
+    }
+  }
 }

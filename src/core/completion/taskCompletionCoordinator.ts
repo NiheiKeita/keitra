@@ -1,0 +1,144 @@
+import { minimatch } from "minimatch";
+import type { Task } from "../domain/task.js";
+import type { RepositoryConfig } from "../config/repositoryConfig.js";
+import type { TaskService } from "../tasks/taskService.js";
+import type { MessageService } from "../tasks/messageService.js";
+import type { EventRepository } from "../db/repositories/eventRepository.js";
+import type { ApprovalRepository } from "../db/repositories/approvalRepository.js";
+import type { CommandRepository } from "../db/repositories/commandRepository.js";
+import type { Notifier } from "../notify/notifier.js";
+import type { AgentAdapter } from "../agent/agentAdapter.js";
+import { WorktreeManager } from "../git/worktreeManager.js";
+import { runTestCommand } from "./testRunner.js";
+import { evaluateCompletion } from "./completionEvaluator.js";
+import { Secretary } from "../secretary/secretary.js";
+
+export interface CompletionInput {
+  task: Task;
+  repoPath: string;
+  repositoryConfig: RepositoryConfig;
+  stopReason: string;
+}
+
+/**
+ * Decides whether a task's working-agent turn amounts to DONE / FAILED /
+ * still-WAITING_USER, applies the transition, runs the configured
+ * test_command, and (for DONE/FAILED) asks the secretary for a completion
+ * summary and sends a notification.
+ */
+export class TaskCompletionCoordinator {
+  constructor(
+    private readonly taskService: TaskService,
+    private readonly messageService: MessageService,
+    private readonly events: EventRepository,
+    private readonly approvals: ApprovalRepository,
+    private readonly commands: CommandRepository,
+    private readonly notifier: Notifier,
+    private readonly secretaryAdapterFactory: () => AgentAdapter,
+    private readonly secretarySkillPath: string,
+    private readonly worktrees: WorktreeManager = new WorktreeManager(),
+  ) {}
+
+  async evaluateAndApply(input: CompletionInput): Promise<Task> {
+    const { task, repoPath, repositoryConfig, stopReason } = input;
+    const changedFiles = task.worktreePath ? await this.worktrees.changedFiles(task.worktreePath) : [];
+
+    const forbiddenFilesChanged = changedFiles.filter((file) =>
+      repositoryConfig.forbidden_paths.some((pattern) => minimatch(file, pattern)),
+    );
+
+    let testResult: { passed: boolean } | null = null;
+    if (repositoryConfig.test_command && task.worktreePath) {
+      const result = await runTestCommand(repositoryConfig.test_command, task.worktreePath);
+      const recorded = this.commands.record(task.id, result.command, result.exitCode);
+      this.commands.recordTestResult(
+        task.id,
+        recorded.id,
+        result.passed,
+        result.passed ? "passed" : `exit code ${result.exitCode}`,
+      );
+      this.events.append({
+        event: "TEST_RESULT_RECORDED",
+        taskId: task.id,
+        actor: "system",
+        data: { command: result.command, exitCode: result.exitCode, passed: result.passed },
+      });
+      testResult = { passed: result.passed };
+    }
+
+    const pendingApprovals = this.approvals.countPending(task.id);
+    const outcome = evaluateCompletion({
+      stopReason,
+      testResult,
+      pendingApprovals,
+      forbiddenFilesChanged,
+    });
+
+    if (outcome.status === "WAITING_USER") {
+      // ApprovalService already transitions to WAITING_USER when it first
+      // detects a pending approval; nothing further to do here.
+      return this.taskService.get(task.id);
+    }
+
+    this.taskService.transition(task.id, "TESTING", { actor: "system", reason: "agent turn ended" });
+
+    let updated: Task;
+    if (outcome.status === "FAILED") {
+      updated = this.taskService.transition(task.id, "FAILED", {
+        actor: "system",
+        reason: outcome.reason,
+      });
+    } else {
+      this.taskService.transition(task.id, "REVIEWING", {
+        actor: "system",
+        reason: "no issues found",
+      });
+      updated = this.taskService.transition(task.id, "DONE", {
+        actor: "system",
+        reason: "completion checks passed",
+      });
+    }
+
+    await this.recordSummary(updated, repoPath, changedFiles, testResult, outcome);
+    this.notify(updated, outcome);
+    return updated;
+  }
+
+  private async recordSummary(
+    task: Task,
+    repoPath: string,
+    changedFiles: string[],
+    testResult: { passed: boolean } | null,
+    outcome: { status: "DONE" } | { status: "FAILED"; reason: string },
+  ): Promise<void> {
+    const secretary = new Secretary(this.secretaryAdapterFactory(), this.secretarySkillPath);
+    const context = [
+      `タスク: ${task.title}`,
+      `結果: ${outcome.status}${outcome.status === "FAILED" ? ` (${outcome.reason})` : ""}`,
+      `変更ファイル: ${changedFiles.length ? changedFiles.join(", ") : "(なし)"}`,
+      `テスト結果: ${testResult ? (testResult.passed ? "成功" : "失敗") : "(test_command未設定)"}`,
+    ].join("\n");
+
+    const summary = await secretary.summarize(context, { cwd: repoPath });
+    this.messageService.send({ taskId: task.id, role: "secretary", content: summary }, "secretary");
+    this.events.append({
+      event: "COMPLETION_SUMMARY_CREATED",
+      taskId: task.id,
+      actor: "secretary",
+      data: { status: outcome.status },
+    });
+  }
+
+  private notify(task: Task, outcome: { status: "DONE" } | { status: "FAILED"; reason: string }): void {
+    const title = outcome.status === "DONE" ? "Keitra: task done" : "Keitra: task failed";
+    const message =
+      outcome.status === "DONE" ? `"${task.title}" completed successfully.` : `"${task.title}": ${outcome.reason}`;
+    this.notifier.notify(title, message);
+    this.events.append({
+      event: "NOTIFICATION_SENT",
+      taskId: task.id,
+      actor: "system",
+      data: { reason: outcome.status.toLowerCase() },
+    });
+  }
+}

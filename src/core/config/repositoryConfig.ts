@@ -12,6 +12,10 @@ const RepositoryConfigSchema = z.object({
   base_branch: z.string().default("main"),
   default_skills: z.array(z.string()).default([]),
   path_rules: z.array(PathRuleSchema).default([]),
+  /** Run in the worktree after the agent's turn ends; a non-zero exit fails the task. */
+  test_command: z.string().nullable().default(null),
+  /** Glob patterns; the task fails if the agent changed any matching file. */
+  forbidden_paths: z.array(z.string()).default([]),
 });
 
 export type RepositoryConfig = z.infer<typeof RepositoryConfigSchema>;

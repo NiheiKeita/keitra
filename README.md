@@ -121,6 +121,43 @@ agent launched in that worktree with the plan's description as its first
 prompt. Verified end-to-end against the real bridge: a natural-language bug
 report produced a correct code fix, committed to the task's isolated worktree.
 
+## Phase 7: completion detection and notifications
+
+After the working agent's turn ends, `TaskCompletionCoordinator` decides what
+happens next — never treating "the agent is waiting for input" as done:
+
+- if any permission request is still pending approval → `WAITING_USER`
+  (never `DONE`)
+- else if the agent changed a file matching the repo's `forbidden_paths` →
+  `FAILED`
+- else if the turn's `stopReason` wasn't `end_turn` → `FAILED`
+- else if `test_command` (from `.keitra/repository.yaml`) is configured and
+  exits non-zero → `FAILED`
+- otherwise → `DONE`
+
+Add to a repo's `.keitra/repository.yaml`:
+```yaml
+test_command: "npm test"
+forbidden_paths: ["**/.env", "secrets/**"]
+```
+
+Permission requests (ACP `session/request_permission`) go through
+`ApprovalService`: known-safe commands (`git status`, `git diff`, `git log`,
+`ls`, `cat`, `echo`, `pwd`, `grep`) are auto-approved; anything else moves the
+task to `WAITING_USER`, sends a macOS notification (`osascript`), and blocks
+until resolved from another terminal:
+
+```bash
+node dist/cli.js approval:list <task-id>
+node dist/cli.js approval:grant <approval-id>
+node dist/cli.js approval:deny <approval-id>
+```
+
+(There's no daemon yet — Phase 8 — so the blocked `ask` process must still be
+running; it polls the `approvals` table for the decision.) On `DONE`/`FAILED`,
+the secretary is asked for a completion summary (per its skill's "完了報告の
+形式") which is saved as a message and recorded as `COMPLETION_SUMMARY_CREATED`.
+
 Two real findings from testing against the actual ACP bridge, both documented
 in [docs/acp-observed-schema.md](./docs/acp-observed-schema.md):
 - ACP's `session/set_mode("plan")` is **not** used for the secretary, even

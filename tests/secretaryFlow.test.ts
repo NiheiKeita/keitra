@@ -14,6 +14,11 @@ import { MessageService } from "../src/core/tasks/messageService.js";
 import { TaskWorktreeCoordinator } from "../src/core/git/taskWorktreeCoordinator.js";
 import { SecretaryFlow } from "../src/core/secretary/secretaryFlow.js";
 import { defaultConfig } from "../src/core/config/configLoader.js";
+import { ApprovalRepository } from "../src/core/db/repositories/approvalRepository.js";
+import { CommandRepository } from "../src/core/db/repositories/commandRepository.js";
+import { ApprovalService } from "../src/core/approvals/approvalService.js";
+import { TaskCompletionCoordinator } from "../src/core/completion/taskCompletionCoordinator.js";
+import { NoopNotifier } from "../src/core/notify/notifier.js";
 import type {
   AgentAdapter,
   AgentCapabilities,
@@ -105,6 +110,19 @@ describe("SecretaryFlow", () => {
     const messageService = new MessageService(messages, events);
     const sessions = new SessionRepository(db);
     const coordinator = new TaskWorktreeCoordinator(taskService, tasks, events, defaultConfig(dataDir));
+    const approvals = new ApprovalRepository(db);
+    const commands = new CommandRepository(db);
+    const approvalService = new ApprovalService(approvals, events, taskService, new NoopNotifier());
+    const completionCoordinator = new TaskCompletionCoordinator(
+      taskService,
+      messageService,
+      events,
+      approvals,
+      commands,
+      new NoopNotifier(),
+      () => new ScriptedAdapter("secretary", ["変更ファイル: README.md\nテストは未設定です。"]),
+      skillPath,
+    );
     return new SecretaryFlow(
       taskService,
       coordinator,
@@ -123,6 +141,8 @@ describe("SecretaryFlow", () => {
         ]),
       () => new ScriptedAdapter("claude-code", ["Fixed the bug by updating the auth check."]),
       skillPath,
+      approvalService,
+      completionCoordinator,
     );
   }
 
@@ -133,12 +153,14 @@ describe("SecretaryFlow", () => {
       repositoryId: "repo-1",
     });
 
-    expect(result.task.status).toBe("WORKING");
+    expect(result.task.status).toBe("DONE");
     expect(result.plan.plan.title).toBe("Fix login bug");
     expect(result.agentStopReason).toBe("end_turn");
 
     const taskMessages = messages.listByTaskId(result.task.id);
-    expect(taskMessages.map((m) => m.role)).toEqual(["secretary", "agent"]);
+    // secretary's plan-context message, the agent's response, then the
+    // secretary's completion summary.
+    expect(taskMessages.map((m) => m.role)).toEqual(["secretary", "agent", "secretary"]);
     // messages.session_id must reference our own agent_sessions row, not the
     // ACP bridge's session id — this previously violated the FK constraint.
     expect(taskMessages[0]!.sessionId).not.toBe("claude-code-session");

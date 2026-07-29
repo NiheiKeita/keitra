@@ -1,10 +1,13 @@
-import type { AgentAdapter } from "../agent/agentAdapter.js";
+import type { AgentAdapter, PermissionRequest } from "../agent/agentAdapter.js";
 import type { Task } from "../domain/task.js";
 import type { TaskService } from "../tasks/taskService.js";
 import type { MessageService } from "../tasks/messageService.js";
 import type { TaskWorktreeCoordinator } from "../git/taskWorktreeCoordinator.js";
 import type { EventRepository } from "../db/repositories/eventRepository.js";
 import type { SessionRepository } from "../db/repositories/sessionRepository.js";
+import type { ApprovalService } from "../approvals/approvalService.js";
+import type { TaskCompletionCoordinator } from "../completion/taskCompletionCoordinator.js";
+import { loadRepositoryConfig } from "../config/repositoryConfig.js";
 import { Secretary, type SecretaryPlanResult } from "./secretary.js";
 
 export interface AskResult {
@@ -36,6 +39,8 @@ export class SecretaryFlow {
     private readonly secretaryAdapterFactory: () => AgentAdapter,
     private readonly workerAdapterFactory: () => AgentAdapter,
     private readonly secretarySkillPath: string,
+    private readonly approvalService: ApprovalService,
+    private readonly completionCoordinator: TaskCompletionCoordinator,
   ) {}
 
   async ask(userRequest: string, opts: AskOptions): Promise<AskResult> {
@@ -80,18 +85,7 @@ export class SecretaryFlow {
     });
 
     const worker = this.workerAdapterFactory();
-    // MVP permission policy: auto-approve everything, since the worker only
-    // ever touches its own isolated worktree. A real approval queue (with
-    // WAITING_USER + notifications for risky operations) is Phase 7's job;
-    // without *some* handler here, tool calls needing approval are silently
-    // denied by ClaudeCodeAdapter's default (no handler registered ->
-    // `{ outcome: "cancelled" }`) and the agent stalls immediately —
-    // reproduced against the real bridge when an MCP tool call needed
-    // approval and got auto-rejected.
-    worker.onPermissionRequest(async (req) => {
-      const first = req.options[0];
-      return first ? { outcome: "selected", optionId: first.optionId } : { outcome: "cancelled" };
-    });
+    worker.onPermissionRequest((req: PermissionRequest) => this.approvalService.handle(task.id, req));
     const caps = await worker.initialize();
     const { sessionId } = await worker.newSession({ cwd: task.worktreePath! });
     const session = this.sessions.create({ taskId: task.id, agent: "claude-code" });
@@ -138,6 +132,14 @@ export class SecretaryFlow {
       await worker.stop();
     }
 
-    return { task: this.taskService.get(task.id), plan, agentStopReason: stopReason };
+    const repositoryConfig = loadRepositoryConfig(opts.repoPath);
+    const finalTask = await this.completionCoordinator.evaluateAndApply({
+      task: this.taskService.get(task.id),
+      repoPath: opts.repoPath,
+      repositoryConfig,
+      stopReason,
+    });
+
+    return { task: finalTask, plan, agentStopReason: stopReason };
   }
 }

@@ -17,7 +17,13 @@ describe("loadRepositoryConfig", () => {
 
   it("falls back to defaults when no .keitra/repository.yaml exists", () => {
     const config = loadRepositoryConfig(repoPath);
-    expect(config).toEqual({ base_branch: "main", default_skills: [], path_rules: [] });
+    expect(config).toEqual({
+      base_branch: "main",
+      default_skills: [],
+      path_rules: [],
+      test_command: null,
+      forbidden_paths: [],
+    });
   });
 
   it("loads base_branch, default_skills and path_rules from YAML", () => {
