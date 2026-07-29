@@ -22,7 +22,10 @@ export default [
     },
     rules: {
       ...tsPlugin.configs.recommended.rules,
-      "@typescript-eslint/no-unused-vars": "warn",
+      "@typescript-eslint/no-unused-vars": [
+        "warn",
+        { argsIgnorePattern: "^_", varsIgnorePattern: "^_" },
+      ],
       // TypeScript itself catches undefined identifiers (including ambient
       // types like NodeJS.*); no-undef produces false positives on those.
       "no-undef": "off",

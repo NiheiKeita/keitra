@@ -95,6 +95,10 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     this.permissionHandler = handler;
   }
 
+  async setMode(sessionId: string, modeId: string): Promise<void> {
+    await this.client.request("session/set_mode", { sessionId, modeId });
+  }
+
   async cancel(sessionId: string): Promise<void> {
     await this.client.request("session/cancel", { sessionId });
   }

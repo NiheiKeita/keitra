@@ -29,6 +29,8 @@ export interface AgentAdapter {
   prompt(sessionId: string, message: string): Promise<PromptResult>;
   onUpdate(sessionId: string, handler: (u: SessionUpdate) => void): void;
   onPermissionRequest(handler: (req: PermissionRequest) => Promise<PermissionDecision>): void;
+  /** Switches the session's mode (e.g. "plan" for read-only, "default"). See docs/acp-observed-schema.md #6. */
+  setMode(sessionId: string, modeId: string): Promise<void>;
   cancel(sessionId: string): Promise<void>;
   stop(): Promise<void>;
 }

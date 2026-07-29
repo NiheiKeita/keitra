@@ -1,0 +1,172 @@
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { openDatabase, type KeitraDatabase } from "../src/core/db/connection.js";
+import { TaskRepository } from "../src/core/db/repositories/taskRepository.js";
+import { EventRepository } from "../src/core/db/repositories/eventRepository.js";
+import { MessageRepository } from "../src/core/db/repositories/messageRepository.js";
+import { SessionRepository } from "../src/core/db/repositories/sessionRepository.js";
+import { TaskService } from "../src/core/tasks/taskService.js";
+import { MessageService } from "../src/core/tasks/messageService.js";
+import { TaskWorktreeCoordinator } from "../src/core/git/taskWorktreeCoordinator.js";
+import { SecretaryFlow } from "../src/core/secretary/secretaryFlow.js";
+import { defaultConfig } from "../src/core/config/configLoader.js";
+import type {
+  AgentAdapter,
+  AgentCapabilities,
+  PermissionDecision,
+  PermissionRequest,
+  PromptResult,
+  SessionOptions,
+} from "../src/core/agent/agentAdapter.js";
+import type { SessionUpdate } from "../src/core/agent/acpSchemas.js";
+
+const execFileAsync = promisify(execFile);
+
+class ScriptedAdapter implements AgentAdapter {
+  private handler: ((u: SessionUpdate) => void) | null = null;
+  private promptCount = 0;
+  stopped = false;
+
+  constructor(
+    private readonly name: string,
+    private readonly responses: string[],
+  ) {}
+
+  async initialize(): Promise<AgentCapabilities> {
+    return { protocolVersion: 1, agentName: this.name };
+  }
+
+  async newSession(_opts: SessionOptions): Promise<{ sessionId: string }> {
+    return { sessionId: `${this.name}-session` };
+  }
+
+  async prompt(_sessionId: string, _message: string): Promise<PromptResult> {
+    const text = this.responses[this.promptCount] ?? "";
+    this.promptCount++;
+    this.handler?.({ sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
+    return { stopReason: "end_turn" };
+  }
+
+  onUpdate(_sessionId: string, handler: (u: SessionUpdate) => void): void {
+    this.handler = handler;
+  }
+
+  onPermissionRequest(_handler: (req: PermissionRequest) => Promise<PermissionDecision>): void {}
+
+  async setMode(_sessionId: string, _modeId: string): Promise<void> {}
+
+  async cancel(_sessionId: string): Promise<void> {}
+
+  async stop(): Promise<void> {
+    this.stopped = true;
+  }
+}
+
+describe("SecretaryFlow", () => {
+  let db: KeitraDatabase;
+  let repoPath: string;
+  let dataDir: string;
+  let skillPath: string;
+  let events: EventRepository;
+  let messages: MessageRepository;
+
+  beforeEach(async () => {
+    db = openDatabase(":memory:");
+    db.prepare(`INSERT INTO repositories (id, name, path) VALUES ('repo-1', 'demo', '/tmp/demo')`).run();
+
+    repoPath = mkdtempSync(join(tmpdir(), "keitra-flow-repo-"));
+    dataDir = mkdtempSync(join(tmpdir(), "keitra-flow-data-"));
+    await execFileAsync("git", ["init", "-b", "main"], { cwd: repoPath });
+    await execFileAsync("git", ["config", "user.email", "test@example.com"], { cwd: repoPath });
+    await execFileAsync("git", ["config", "user.name", "Test"], { cwd: repoPath });
+    writeFileSync(join(repoPath, "README.md"), "hello\n");
+    await execFileAsync("git", ["add", "."], { cwd: repoPath });
+    await execFileAsync("git", ["commit", "-m", "init"], { cwd: repoPath });
+
+    skillPath = join(dataDir, "secretary.md");
+    writeFileSync(skillPath, "---\nname: secretary\ndescription: test\n---\nYou are the secretary.");
+
+    events = new EventRepository(db);
+    messages = new MessageRepository(db);
+  });
+
+  afterEach(() => {
+    rmSync(repoPath, { recursive: true, force: true });
+    rmSync(dataDir, { recursive: true, force: true });
+  });
+
+  function buildFlow() {
+    const tasks = new TaskRepository(db);
+    const taskService = new TaskService(tasks, events);
+    const messageService = new MessageService(messages, events);
+    const sessions = new SessionRepository(db);
+    const coordinator = new TaskWorktreeCoordinator(taskService, tasks, events, defaultConfig(dataDir));
+    return new SecretaryFlow(
+      taskService,
+      coordinator,
+      messageService,
+      events,
+      sessions,
+      () =>
+        new ScriptedAdapter("secretary", [
+          JSON.stringify({
+            title: "Fix login bug",
+            description: "SSO is broken, fix it",
+            priority: "high",
+            skills: [],
+            reasoning: "matches the report",
+          }),
+        ]),
+      () => new ScriptedAdapter("claude-code", ["Fixed the bug by updating the auth check."]),
+      skillPath,
+    );
+  }
+
+  it("creates a task, advances it to WORKING, and runs the worker without FK errors", async () => {
+    const flow = buildFlow();
+    const result = await flow.ask("please fix the login bug", {
+      repoPath,
+      repositoryId: "repo-1",
+    });
+
+    expect(result.task.status).toBe("WORKING");
+    expect(result.plan.plan.title).toBe("Fix login bug");
+    expect(result.agentStopReason).toBe("end_turn");
+
+    const taskMessages = messages.listByTaskId(result.task.id);
+    expect(taskMessages.map((m) => m.role)).toEqual(["secretary", "agent"]);
+    // messages.session_id must reference our own agent_sessions row, not the
+    // ACP bridge's session id — this previously violated the FK constraint.
+    expect(taskMessages[0]!.sessionId).not.toBe("claude-code-session");
+  });
+
+  it("records SECRETARY_PLAN_CREATED, WORKTREE_CREATED, and both AGENT_SESSION_* events", async () => {
+    const flow = buildFlow();
+    const result = await flow.ask("please fix the login bug", {
+      repoPath,
+      repositoryId: "repo-1",
+    });
+    const eventTypes = events.listByTaskId(result.task.id).map((e) => e.event);
+    expect(eventTypes).toContain("SECRETARY_PLAN_CREATED");
+    expect(eventTypes).toContain("WORKTREE_CREATED");
+    expect(eventTypes).toContain("AGENT_SESSION_STARTED");
+    expect(eventTypes).toContain("AGENT_SESSION_ENDED");
+  });
+
+  it("streams the worker's response via onAgentText", async () => {
+    const flow = buildFlow();
+    let streamed = "";
+    await flow.ask("please fix the login bug", {
+      repoPath,
+      repositoryId: "repo-1",
+      onAgentText: (chunk) => {
+        streamed += chunk;
+      },
+    });
+    expect(streamed).toBe("Fixed the bug by updating the auth check.");
+  });
+});

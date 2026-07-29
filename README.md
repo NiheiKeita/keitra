@@ -102,3 +102,34 @@ attach/detach is recorded in `task_skills` (full history, nothing is deleted)
 and emits `SKILL_ATTACHED`/`SKILL_DETACHED` events. `skillInjector` writes
 `.keitra/task.md`, `.keitra/runtime-instructions.md`, and one file per
 attached skill into the task's worktree.
+
+## Phase 6: secretary AI layer
+
+```bash
+npm run build
+node dist/cli.js ask "Fix the off-by-one bug in the pagination code"
+```
+
+This runs the secretary (a read-only ACP session, `skills/secretary/secretary.md`
+as its prompt) to turn the request into a structured plan (title, description,
+priority, skills, reasoning) as strict JSON, retrying once if the first
+response isn't parseable. The plan is persisted immediately — a task is
+created, a worktree+branch is set up, selected skills are attached and
+injected, everything is recorded as events (`SECRETARY_PLAN_CREATED`,
+`WORKTREE_CREATED`, `SKILL_ATTACHED`, ...) — and only then is the working
+agent launched in that worktree with the plan's description as its first
+prompt. Verified end-to-end against the real bridge: a natural-language bug
+report produced a correct code fix, committed to the task's isolated worktree.
+
+Two real findings from testing against the actual ACP bridge, both documented
+in [docs/acp-observed-schema.md](./docs/acp-observed-schema.md):
+- ACP's `session/set_mode("plan")` is **not** used for the secretary, even
+  though it sounds like the obvious "read-only" mode — it makes Claude Code
+  end its turn via a built-in "present plan for approval" tool instead of
+  plain text, which breaks the JSON-only output contract. Read-only behavior
+  is enforced only via the skill's prompt instructions (a soft MVP trade-off).
+- The working agent needs *some* permission-request handler, or any tool call
+  requiring approval (e.g. an MCP tool) is auto-denied by `ClaudeCodeAdapter`'s
+  default and the agent silently stalls. Phase 6 auto-approves everything
+  (acceptable since the agent only touches its own isolated worktree); a real
+  approval queue is Phase 7's job.

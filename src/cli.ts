@@ -6,6 +6,8 @@ import { KeitraCore } from "./core/keitraCore.js";
 import { runDoctor } from "./core/doctor.js";
 import { ClaudeCodeAdapter } from "./core/agent/adapters/claudeCodeAdapter.js";
 import type { SessionUpdate } from "./core/agent/acpSchemas.js";
+import { SecretaryFlow } from "./core/secretary/secretaryFlow.js";
+import { SecretaryPlanError } from "./core/secretary/secretary.js";
 
 // `src/cli.ts` and its compiled `dist/cli.js` are both direct children of the
 // package root, so `<here>/../skills` resolves to `<root>/skills` either way.
@@ -213,6 +215,54 @@ program
       console.log(`Detached '${skillName}' from task ${taskId}`);
     }
     core.close();
+  });
+
+program
+  .command("ask")
+  .description("Turn a natural language request into a task and launch the working agent")
+  .argument("<request>", "what you want done, in natural language")
+  .option("--repo-path <path>", "repository path (default: cwd)", process.cwd())
+  .option("--data-dir <path>", "override the data directory (default: ~/.keitra)")
+  .option("--skills-dir <path>", "override the skills directory", DEFAULT_SKILLS_DIR)
+  .action(async (request: string, opts: { repoPath: string; dataDir?: string; skillsDir: string }) => {
+    const core = KeitraCore.open(opts.dataDir, opts.skillsDir);
+    const repo = core.repositories.ensure(opts.repoPath, opts.repoPath.split("/").pop() ?? "repo");
+    const secretarySkillPath = join(opts.skillsDir, "secretary", "secretary.md");
+
+    const flow = new SecretaryFlow(
+      core.taskService,
+      core.taskWorktrees,
+      core.messageService,
+      core.events,
+      core.sessions,
+      () => new ClaudeCodeAdapter({ logsDir: core.paths.logsDir }),
+      () => new ClaudeCodeAdapter({ logsDir: core.paths.logsDir }),
+      secretarySkillPath,
+    );
+
+    console.log("Secretary is planning...");
+    try {
+      const result = await flow.ask(request, {
+        repoPath: opts.repoPath,
+        repositoryId: repo.id,
+        onAgentText: (chunk) => process.stdout.write(chunk),
+      });
+      console.log(`\n\nTask:     ${result.task.id} (${result.task.status})`);
+      console.log(`Title:    ${result.plan.plan.title}`);
+      console.log(`Priority: ${result.plan.plan.priority}`);
+      console.log(`Skills:   ${result.plan.plan.skills.join(", ") || "(none)"}`);
+      console.log(`Worktree: ${result.task.worktreePath}`);
+      console.log(`[stopReason: ${result.agentStopReason}]`);
+    } catch (err) {
+      if (err instanceof SecretaryPlanError) {
+        console.error(`Secretary failed to produce a valid plan: ${err.message}`);
+        process.exitCode = 1;
+      } else {
+        throw err;
+      }
+    } finally {
+      core.close();
+    }
   });
 
 program.parseAsync(process.argv);

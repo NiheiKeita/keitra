@@ -192,6 +192,40 @@ Final response (turn ended):
 `session/request_permission` のペイロードを取得し、このドキュメントを更新する。
 Phase 7 の承認フロー実装前に必ず実測すること。
 
+## 6. `session/set_mode` (request → response) — Phase 6 着手前に実測
+
+Request:
+```json
+{"jsonrpc":"2.0","id":3,"method":"session/set_mode","params":{"sessionId":"...","modeId":"plan"}}
+```
+
+Response (成功時は空オブジェクト):
+```json
+{"jsonrpc":"2.0","id":3,"result":{}}
+```
+
+`modeId:"plan"` に切り替えた状態で `session/prompt` に「ターミナルでコマンドを実行
+してください」と送ると、エージェントは自分がplanモードであることを認識し、実際には
+コマンドを実行せず「planモードなので実行できません」という趣旨のテキスト応答のみを
+返した（`tool_call` イベントは一切発生しなかった）。
+
+**しかし** Phase 6 で秘書AIに実際に「JSONのみを出力せよ」という指示付きの複雑な
+依頼を投げたところ、planモードは想定と異なる問題を引き起こすことが判明した:
+ターンの最後にClaude Code組み込みの「プランを提示して承認を求める」ツール
+(`ExitPlanMode`相当、ACP上は通常の`tool_call`として来る) が呼ばれ、
+1. `session/request_permission` のハンドラを登録していないと権限確認で
+   詰まる/失敗する
+2. たとえ許可しても、最終出力はそのツールの `plan` 引数（自由形式のMarkdown
+   プロース）に入ってしまい、`agent_message_chunk` の通常テキストとしては
+   スキーマ通りのJSONが返ってこない
+
+という2点で、こちらが要求する「JSONのみを出力する」という契約と相性が悪い。
+そのため Keitra の秘書AI実装では **`session/set_mode` を呼ばず、常に `default`
+モードのまま**にし、読み取り専用であることはSkillのプロンプト指示のみで担保する
+（ハードな強制ではなくソフトな運用ルールとしての割り切り）。万一何らかの
+`session/request_permission` が飛んできた場合に備え、常に最初の選択肢を選ぶ
+フォールバックハンドラだけは登録しておく。
+
 ## まとめ: Phase 2 の型定義への反映方針
 
 - `agentAdapter.ts` の `SessionUpdate` は discriminated union として
