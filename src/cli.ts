@@ -66,4 +66,74 @@ program
     }
   });
 
+program
+  .command("task:create")
+  .description("Create a task for the current repository")
+  .argument("<title>", "task title")
+  .option("-d, --description <text>", "task description", "")
+  .option("-p, --priority <priority>", "low|normal|high|urgent", "normal")
+  .option("--data-dir <path>", "override the data directory (default: ~/.keitra)")
+  .option("--repo-path <path>", "repository path (default: cwd)", process.cwd())
+  .action(
+    (
+      title: string,
+      opts: { description: string; priority: string; dataDir?: string; repoPath: string },
+    ) => {
+      const core = KeitraCore.open(opts.dataDir);
+      const repo = core.repositories.ensure(opts.repoPath, opts.repoPath.split("/").pop() ?? "repo");
+      const task = core.taskService.create({
+        repositoryId: repo.id,
+        title,
+        description: opts.description,
+        priority: opts.priority as never,
+      });
+      console.log(`Created task ${task.id} (${task.status})`);
+      core.close();
+    },
+  );
+
+program
+  .command("task:list")
+  .description("List all tasks")
+  .option("--data-dir <path>", "override the data directory (default: ~/.keitra)")
+  .action((opts: { dataDir?: string }) => {
+    const core = KeitraCore.open(opts.dataDir);
+    for (const task of core.taskService.list()) {
+      console.log(`${task.id}  [${task.status}]  ${task.priority.padEnd(6)}  ${task.title}`);
+    }
+    core.close();
+  });
+
+program
+  .command("task:show")
+  .description("Show a task, optionally with its event history")
+  .argument("<id>", "task id")
+  .option("--events", "include the full event history")
+  .option("--data-dir <path>", "override the data directory (default: ~/.keitra)")
+  .action((id: string, opts: { events?: boolean; dataDir?: string }) => {
+    const core = KeitraCore.open(opts.dataDir);
+    const task = core.taskService.get(id);
+    console.log(JSON.stringify(task, null, 2));
+    if (opts.events) {
+      console.log("\n--- events ---");
+      for (const event of core.events.listByTaskId(id)) {
+        console.log(`${event.timestamp}  ${event.event}  actor=${event.actor}  ${JSON.stringify(event.data)}`);
+      }
+    }
+    core.close();
+  });
+
+program
+  .command("task:cancel")
+  .description("Cancel a task")
+  .argument("<id>", "task id")
+  .option("-r, --reason <text>", "cancellation reason")
+  .option("--data-dir <path>", "override the data directory (default: ~/.keitra)")
+  .action((id: string, opts: { reason?: string; dataDir?: string }) => {
+    const core = KeitraCore.open(opts.dataDir);
+    const task = core.taskService.cancel(id, { actor: "user", reason: opts.reason });
+    console.log(`Task ${task.id} is now ${task.status}`);
+    core.close();
+  });
+
 program.parseAsync(process.argv);

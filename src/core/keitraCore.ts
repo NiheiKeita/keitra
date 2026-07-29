@@ -4,6 +4,11 @@ import { openDatabase, type KeitraDatabase } from "./db/connection.js";
 import { loadConfig, writeDefaultConfig, type KeitraConfig } from "./config/configLoader.js";
 import { TaskRepository } from "./db/repositories/taskRepository.js";
 import { EventRepository } from "./db/repositories/eventRepository.js";
+import { MessageRepository } from "./db/repositories/messageRepository.js";
+import { SessionRepository } from "./db/repositories/sessionRepository.js";
+import { RepositoryRepository } from "./db/repositories/repositoryRepository.js";
+import { TaskService } from "./tasks/taskService.js";
+import { MessageService } from "./tasks/messageService.js";
 
 export interface KeitraPaths {
   dataDir: string;
@@ -27,6 +32,11 @@ export class KeitraCore {
   readonly db: KeitraDatabase;
   readonly tasks: TaskRepository;
   readonly events: EventRepository;
+  readonly messages: MessageRepository;
+  readonly sessions: SessionRepository;
+  readonly repositories: RepositoryRepository;
+  readonly taskService: TaskService;
+  readonly messageService: MessageService;
 
   private constructor(paths: KeitraPaths, config: KeitraConfig, db: KeitraDatabase) {
     this.paths = paths;
@@ -34,6 +44,11 @@ export class KeitraCore {
     this.db = db;
     this.tasks = new TaskRepository(db);
     this.events = new EventRepository(db);
+    this.messages = new MessageRepository(db);
+    this.sessions = new SessionRepository(db);
+    this.repositories = new RepositoryRepository(db);
+    this.taskService = new TaskService(this.tasks, this.events);
+    this.messageService = new MessageService(this.messages, this.events);
   }
 
   static init(dataDir?: string): KeitraCore {

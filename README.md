@@ -43,3 +43,22 @@ environment (i.e. it thinks it's nested inside another Claude Code session).
 `ClaudeCodeAdapter`/`AcpClient` always strip that and related `CLAUDE_CODE_*`
 env vars from the child process, so this works even when Keitra itself is
 being run from inside a Claude Code session.
+
+## Phase 3: task and event management
+
+```bash
+npm run build
+node dist/cli.js task:create "Fix login bug" -d "users cannot log in with SSO"
+node dist/cli.js task:list
+node dist/cli.js task:show <task-id>
+node dist/cli.js task:show <task-id> --events   # full, time-ordered event history
+node dist/cli.js task:cancel <task-id> -r "duplicate of #10"
+```
+
+Every status/priority change and cancellation is recorded as an append-only
+row in `task_events` (UPDATE/DELETE are rejected by SQLite triggers). Invalid
+status transitions (e.g. `QUEUED` → `DONE`) throw `InvalidTransitionError`
+before anything is written. `TaskService.resolveInstructions()` implements
+the instruction-priority rule (`user_direct` > `task_description` >
+`repository_default` > `secretary`) and records both the raw instructions and
+the resolution as events.
