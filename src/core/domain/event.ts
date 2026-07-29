@@ -1,0 +1,51 @@
+import type { TaskStatus } from "./status.js";
+
+export const EVENT_TYPES = [
+  "TASK_CREATED",
+  "TASK_STATUS_CHANGED",
+  "TASK_PRIORITY_CHANGED",
+  "TASK_CANCELLED",
+  "INSTRUCTION_RECEIVED",
+  "INSTRUCTION_RESOLVED",
+  "SKILL_ATTACHED",
+  "SKILL_DETACHED",
+  "AGENT_SESSION_STARTED",
+  "AGENT_SESSION_ENDED",
+  "AGENT_MESSAGE_SENT",
+  "AGENT_MESSAGE_RECEIVED",
+  "COMMAND_EXECUTED",
+  "TEST_RESULT_RECORDED",
+  "APPROVAL_REQUESTED",
+  "APPROVAL_GRANTED",
+  "APPROVAL_DENIED",
+  "WORKTREE_CREATED",
+  "WORKTREE_REMOVED",
+  "NOTIFICATION_SENT",
+] as const;
+
+export type EventType = (typeof EVENT_TYPES)[number];
+
+export interface TaskEvent {
+  id: number;
+  event: EventType;
+  taskId: string;
+  actor: string;
+  target: string | null;
+  timestamp: string;
+  data: Record<string, unknown>;
+}
+
+export interface NewTaskEvent {
+  event: EventType;
+  taskId: string;
+  actor: string;
+  target?: string | null;
+  data?: Record<string, unknown>;
+}
+
+export interface TaskStatusChangedData {
+  from: TaskStatus;
+  to: TaskStatus;
+  reason?: string;
+  [key: string]: unknown;
+}

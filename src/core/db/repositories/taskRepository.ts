@@ -1,0 +1,110 @@
+import { randomUUID } from "node:crypto";
+import type { KeitraDatabase } from "../connection.js";
+import type { NewTask, Task } from "../../domain/task.js";
+import type { TaskStatus } from "../../domain/status.js";
+
+interface TaskRow {
+  id: string;
+  repository_id: string;
+  title: string;
+  description: string;
+  status: string;
+  priority: string;
+  agent: string;
+  branch_name: string | null;
+  worktree_path: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+function toTask(row: TaskRow): Task {
+  return {
+    id: row.id,
+    repositoryId: row.repository_id,
+    title: row.title,
+    description: row.description,
+    status: row.status as TaskStatus,
+    priority: row.priority as Task["priority"],
+    agent: row.agent as Task["agent"],
+    branchName: row.branch_name,
+    worktreePath: row.worktree_path,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+export class TaskRepository {
+  constructor(private readonly db: KeitraDatabase) {}
+
+  create(input: NewTask): Task {
+    const id = randomUUID();
+    this.db
+      .prepare(
+        `INSERT INTO tasks (id, repository_id, title, description, priority, agent)
+         VALUES (@id, @repositoryId, @title, @description, @priority, @agent)`,
+      )
+      .run({
+        id,
+        repositoryId: input.repositoryId,
+        title: input.title,
+        description: input.description,
+        priority: input.priority ?? "normal",
+        agent: input.agent ?? "claude-code",
+      });
+    return this.getById(id);
+  }
+
+  getById(id: string): Task {
+    const row = this.db.prepare(`SELECT * FROM tasks WHERE id = ?`).get(id) as
+      | TaskRow
+      | undefined;
+    if (!row) {
+      throw new Error(`task ${id} not found`);
+    }
+    return toTask(row);
+  }
+
+  tryGetById(id: string): Task | null {
+    const row = this.db.prepare(`SELECT * FROM tasks WHERE id = ?`).get(id) as
+      | TaskRow
+      | undefined;
+    return row ? toTask(row) : null;
+  }
+
+  list(): Task[] {
+    const rows = this.db
+      .prepare(`SELECT * FROM tasks ORDER BY created_at ASC`)
+      .all() as TaskRow[];
+    return rows.map(toTask);
+  }
+
+  updateStatus(id: string, status: TaskStatus): Task {
+    this.db
+      .prepare(
+        `UPDATE tasks SET status = @status, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+         WHERE id = @id`,
+      )
+      .run({ id, status });
+    return this.getById(id);
+  }
+
+  updatePriority(id: string, priority: Task["priority"]): Task {
+    this.db
+      .prepare(
+        `UPDATE tasks SET priority = @priority, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+         WHERE id = @id`,
+      )
+      .run({ id, priority });
+    return this.getById(id);
+  }
+
+  updateWorktree(id: string, branchName: string | null, worktreePath: string | null): Task {
+    this.db
+      .prepare(
+        `UPDATE tasks SET branch_name = @branchName, worktree_path = @worktreePath,
+         updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = @id`,
+      )
+      .run({ id, branchName, worktreePath });
+    return this.getById(id);
+  }
+}
