@@ -2,7 +2,58 @@
 
 Terminal-based manager for AI coding agents (Claude Code, Codex CLI) via the
 Agent Client Protocol (ACP). See [IMPLEMENTATION_PLAN.md](./IMPLEMENTATION_PLAN.md)
-for the phased implementation plan.
+for the phased implementation plan; the "Phase N" sections further down go
+into the rationale and real-world findings behind each part. This section is
+the practical "how do I actually use this" guide.
+
+## Quick start
+
+```bash
+npm install
+npm run build
+npm link              # makes the `keitra` command available on your PATH
+                       # (or just run `node dist/cli.js <command>` instead)
+
+keitra init            # one-time setup: creates ~/.keitra/{keitra.db,config.yaml}
+keitra doctor           # sanity-checks Node version, `claude` CLI, DB
+
+cd /path/to/your/repo
+keitra ask "Fix the off-by-one bug in the pagination code"
+```
+
+`keitra ask` does everything in one shot: the secretary plans the task,
+a branch + git worktree are created, applicable skills are attached, the
+working agent (Claude Code by default) runs in that isolated worktree, and
+the task is marked DONE/FAILED/WAITING_USER based on real completion
+checks — not just "the agent stopped talking".
+
+## Command reference
+
+| Command | What it does |
+|---|---|
+| `keitra init` | Create `~/.keitra/{keitra.db,config.yaml}` |
+| `keitra doctor` | Check Node version, `claude` CLI, DB connectivity |
+| `keitra ask "<request>" [--agent claude-code\|codex]` | Plan + run a task end-to-end |
+| `keitra task:create "<title>" [-d <desc>] [-p <priority>]` | Create a task manually (with worktree, unless `--no-worktree`) |
+| `keitra task:list` | List all tasks |
+| `keitra task:show <id> [--events]` | Show a task, optionally its full event history |
+| `keitra task:cancel <id> [-r <reason>]` | Cancel a task and remove its worktree |
+| `keitra skill:list` | List the skill catalog (`skills/**/*.md`) |
+| `keitra skill:attach <taskId> <skillName>` / `skill:detach` | Manually attach/detach a skill |
+| `keitra approval:list <taskId>` | List a task's pending approvals |
+| `keitra approval:grant <approvalId>` / `approval:deny` | Resolve a pending approval from another terminal |
+| `keitra queue:process` | Resume tasks queued because agent capacity was full |
+| `keitra tui` | Launch the interactive terminal UI |
+| `keitra agent:test "<message>"` | Low-level: one raw round-trip to Claude Code over ACP |
+
+Every command accepts `--data-dir <path>` (default `~/.keitra`) and most
+accept `--repo-path <path>` (default: current directory). Run
+`keitra <command> --help` for a command's full option list.
+
+Repository-specific settings — which skills apply by default, which test
+command gates completion, which paths are off-limits — live in
+`<repo>/.keitra/repository.yaml`; see the Phase 4/5/7 sections below for the
+format.
 
 ## Development
 
