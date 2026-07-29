@@ -19,6 +19,7 @@ import { CommandRepository } from "../src/core/db/repositories/commandRepository
 import { ApprovalService } from "../src/core/approvals/approvalService.js";
 import { TaskCompletionCoordinator } from "../src/core/completion/taskCompletionCoordinator.js";
 import { NoopNotifier } from "../src/core/notify/notifier.js";
+import { ConcurrencyGate } from "../src/core/concurrency/concurrencyGate.js";
 import type {
   AgentAdapter,
   AgentCapabilities,
@@ -104,12 +105,13 @@ describe("SecretaryFlow", () => {
     rmSync(dataDir, { recursive: true, force: true });
   });
 
-  function buildFlow() {
+  function buildFlow(configOverrides: Partial<ReturnType<typeof defaultConfig>> = {}) {
     const tasks = new TaskRepository(db);
     const taskService = new TaskService(tasks, events);
     const messageService = new MessageService(messages, events);
     const sessions = new SessionRepository(db);
-    const coordinator = new TaskWorktreeCoordinator(taskService, tasks, events, defaultConfig(dataDir));
+    const config = { ...defaultConfig(dataDir), ...configOverrides };
+    const coordinator = new TaskWorktreeCoordinator(taskService, tasks, events, config);
     const approvals = new ApprovalRepository(db);
     const commands = new CommandRepository(db);
     const approvalService = new ApprovalService(approvals, events, taskService, new NoopNotifier());
@@ -143,6 +145,7 @@ describe("SecretaryFlow", () => {
       skillPath,
       approvalService,
       completionCoordinator,
+      new ConcurrencyGate(sessions, config),
     );
   }
 
@@ -153,6 +156,7 @@ describe("SecretaryFlow", () => {
       repositoryId: "repo-1",
     });
 
+    if (result.queued) throw new Error("expected the task to run immediately, not be queued");
     expect(result.task.status).toBe("DONE");
     expect(result.plan.plan.title).toBe("Fix login bug");
     expect(result.agentStopReason).toBe("end_turn");
@@ -190,5 +194,40 @@ describe("SecretaryFlow", () => {
       },
     });
     expect(streamed).toBe("Fixed the bug by updating the auth check.");
+  });
+
+  it("stays queued (PREPARING) instead of running when capacity is exhausted", async () => {
+    const flow = buildFlow({ max_running_agents: 0 });
+    const result = await flow.ask("please fix the login bug", {
+      repoPath,
+      repositoryId: "repo-1",
+    });
+
+    if (!result.queued) throw new Error("expected the task to be queued");
+    expect(result.task.status).toBe("PREPARING");
+    expect(result.reason).toMatch(/max_running_agents/);
+    const eventTypes = events.listByTaskId(result.task.id).map((e) => e.event);
+    expect(eventTypes).toContain("TASK_QUEUED_FOR_CAPACITY");
+    expect(eventTypes).not.toContain("AGENT_SESSION_STARTED");
+  });
+
+  it("resumeQueuedTask runs a previously-queued task once capacity is available", async () => {
+    const flow = buildFlow({ max_running_agents: 0 });
+    const queuedResult = await flow.ask("please fix the login bug", {
+      repoPath,
+      repositoryId: "repo-1",
+    });
+    if (!queuedResult.queued) throw new Error("expected the task to be queued");
+
+    // Capacity is still 0 -> resuming should report queued again.
+    const stillQueued = await flow.resumeQueuedTask(queuedResult.task.id, { repoPath });
+    expect("queued" in stillQueued && stillQueued.queued).toBe(true);
+
+    // A flow built with real capacity should be able to resume it.
+    const flowWithCapacity = buildFlow({ max_running_agents: 10 });
+    const resumed = await flowWithCapacity.resumeQueuedTask(queuedResult.task.id, { repoPath });
+    if ("queued" in resumed) throw new Error("expected the task to actually run this time");
+    expect(resumed.task.status).toBe("DONE");
+    expect(resumed.stopReason).toBe("end_turn");
   });
 });

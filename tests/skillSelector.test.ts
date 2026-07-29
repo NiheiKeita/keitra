@@ -9,6 +9,8 @@ describe("selectSkills", () => {
         base_branch: "main",
         default_skills: ["explicit-skill", "repo-default-skill"],
         path_rules: [{ pattern: "src/**/*.ts", skills: ["ts-style", "explicit-skill"] }],
+        test_command: null,
+        forbidden_paths: [],
       },
       changedFiles: ["src/index.ts"],
     });
@@ -31,6 +33,8 @@ describe("selectSkills", () => {
         base_branch: "main",
         default_skills: [],
         path_rules: [{ pattern: "docs/**", skills: ["docs-style"] }],
+        test_command: null,
+        forbidden_paths: [],
       },
       changedFiles: ["src/index.ts"],
     });

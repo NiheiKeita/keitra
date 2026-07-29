@@ -14,6 +14,7 @@ import { TaskService } from "./tasks/taskService.js";
 import { MessageService } from "./tasks/messageService.js";
 import { TaskWorktreeCoordinator } from "./git/taskWorktreeCoordinator.js";
 import { SkillService } from "./skills/skillService.js";
+import { ConcurrencyGate } from "./concurrency/concurrencyGate.js";
 
 export interface KeitraPaths {
   dataDir: string;
@@ -47,6 +48,7 @@ export class KeitraCore {
   readonly messageService: MessageService;
   readonly taskWorktrees: TaskWorktreeCoordinator;
   readonly skillService: SkillService;
+  readonly concurrencyGate: ConcurrencyGate;
 
   private constructor(
     paths: KeitraPaths,
@@ -68,6 +70,7 @@ export class KeitraCore {
     this.taskService = new TaskService(this.tasks, this.events);
     this.messageService = new MessageService(this.messages, this.events);
     this.skillService = new SkillService(this.skills, this.events);
+    this.concurrencyGate = new ConcurrencyGate(this.sessions, config);
     this.taskWorktrees = new TaskWorktreeCoordinator(
       this.taskService,
       this.tasks,

@@ -1,6 +1,7 @@
 import { appendFileSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { AcpClient } from "../acpClient.js";
+import { maskSecrets } from "../../security/secretMasking.js";
 import {
   InitializeResultSchema,
   NewSessionResultSchema,
@@ -57,7 +58,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
   private logEvent(sessionId: string, msg: unknown): void {
     const path = join(this.options.logsDir, `${sessionId}.jsonl`);
     mkdirSync(dirname(path), { recursive: true });
-    appendFileSync(path, JSON.stringify(msg) + "\n");
+    appendFileSync(path, maskSecrets(JSON.stringify(msg)) + "\n");
   }
 
   async initialize(): Promise<AgentCapabilities> {

@@ -106,4 +106,19 @@ describe("ApprovalService", () => {
     const eventTypes = events.listByTaskId(taskId).map((e) => e.event);
     expect(eventTypes).toContain("APPROVAL_DENIED");
   });
+
+  it("hard-blocks a denylisted command without ever asking the user (no WAITING_USER)", async () => {
+    const service = new ApprovalService(approvals, events, taskService, new NoopNotifier());
+    const request: PermissionRequest = {
+      options: OPTIONS,
+      toolCall: { toolCallId: "t5", rawInput: { command: "rm -rf /" }, title: "`rm -rf /`" },
+    };
+    const decision = await service.handle(taskId, request);
+    expect(decision).toEqual({ outcome: "selected", optionId: "reject" });
+    // Blocked instantly, without ever pausing the task.
+    expect(taskService.get(taskId).status).toBe("WORKING");
+    const eventTypes = events.listByTaskId(taskId).map((e) => e.event);
+    expect(eventTypes).not.toContain("APPROVAL_REQUESTED");
+    expect(eventTypes).toContain("APPROVAL_DENIED");
+  });
 });

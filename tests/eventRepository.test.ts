@@ -28,8 +28,8 @@ describe("EventRepository", () => {
     });
     const list = events.listByTaskId(taskId);
     expect(list).toHaveLength(2);
-    expect(list[0].event).toBe("TASK_CREATED");
-    expect(list[1].data).toEqual({ from: "QUEUED", to: "ANALYZING" });
+    expect(list[0]!.event).toBe("TASK_CREATED");
+    expect(list[1]!.data).toEqual({ from: "QUEUED", to: "ANALYZING" });
   });
 
   it("forbids UPDATE on task_events (append-only)", () => {

@@ -218,3 +218,73 @@ the TUI doesn't stop in-flight work — without that infrastructure. A proper
 daemon is likely needed before Phase 9's concurrency limits can be enforced
 globally (right now, two separate `keitra ask` processes have no shared view
 of "how many agents are currently running").
+
+## Phase 9: concurrency control, Codex, and security
+
+### Concurrency control
+
+```yaml
+# ~/.keitra/config.yaml
+max_running_agents: 3
+max_strong_models: 1
+max_tasks_per_repository: 2
+```
+
+Turns out no daemon is actually needed for this part: `agent_sessions` in
+SQLite is the one piece of state every `keitra` process already agrees on, so
+`ConcurrencyGate` enforces these limits correctly across concurrent CLI
+invocations just by counting rows with `status IN ('starting','running')`.
+`keitra ask` checks the gate right after the worktree/skills are ready
+(`PREPARING`); if capacity isn't available, the task **stays** in
+`PREPARING` (recorded as `TASK_QUEUED_FOR_CAPACITY`) instead of launching the
+agent. Run `keitra queue:process` to scan queued tasks (highest priority
+first) and resume whichever now fit under the limits — this stands in for
+the daemon-driven auto-resume the plan describes, since there's no background
+scheduler (Phase 8) to do it automatically yet.
+
+(MVP note: Keitra always uses one fixed model — Phase 6's "no model
+auto-selection" scope cut — so there's no cheap/strong distinction yet;
+every running agent counts against both `max_running_agents` and
+`max_strong_models`.)
+
+### Codex support
+
+```bash
+node dist/cli.js ask "..." --agent codex
+```
+
+**No `codex-acp` package exists** (verified: 404 from npm). `codex app-server
+--stdio` is Codex's own JSON-RPC protocol, not ACP — different method names
+(`thread/start`/`turn/start` instead of `session/new`/`session/prompt`),
+different approval-request shape, and a critically different turn-completion
+model (the `turn/start` response is just an ack; the real result arrives
+later via a `turn/completed` **notification** correlated by `turn.id`).
+`codexAdapter.ts` translates all of this to the same `AgentAdapter` interface
+`ClaudeCodeAdapter` implements, so `Secretary`/`SecretaryFlow`/
+`ApprovalService` work against Codex unmodified. Full protocol research and
+the verified request/response transcripts are in
+[docs/codex-observed-schema.md](./docs/codex-observed-schema.md). Verified
+live against the real `codex` binary (a full initialize → thread/start →
+turn/start → streamed response → turn/completed round trip); not yet
+exercised through the full `ask` flow end-to-end (real Claude Code secretary
+runs in this dev environment take minutes due to onboarding hooks unrelated
+to Keitra, and this is orthogonal to the Codex integration itself, which unit
+tests cover in detail).
+
+### Security
+
+- **Secret masking**: `ClaudeCodeAdapter`'s JSON Lines transcripts run
+  through `maskSecrets()` before being written — API keys (Anthropic, OpenAI,
+  GitHub), AWS access key IDs, bearer tokens, and `key=value`-style secrets
+  are redacted.
+- **Command denylist**: `ApprovalService` checks every Bash-shaped permission
+  request against a hard denylist (`rm -rf /`, fork bombs, raw disk writes,
+  `curl | sh`-style remote code execution) *before* consulting the
+  auto-approve allowlist or asking a human — a match is rejected immediately,
+  with no `WAITING_USER` pause and nothing to approve. This is a different
+  layer from `approvalPolicy`'s allowlist: the allowlist decides whether to
+  *ask*; the denylist decides some things are never allowed regardless of who
+  clicks "approve".
+- **Path confinement**: `ensureWithinRoot()` is a hard boundary check applied
+  to every computed worktree path, so a task can never operate outside the
+  configured `worktree_root`, independent of how the path string was built.

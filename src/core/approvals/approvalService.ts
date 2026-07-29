@@ -9,6 +9,7 @@ import {
   pickRejectOption,
   DEFAULT_AUTO_APPROVE_PATTERNS,
 } from "./approvalPolicy.js";
+import { checkCommandDenylist, DEFAULT_COMMAND_DENYLIST } from "../security/commandDenylist.js";
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -16,6 +17,7 @@ function sleep(ms: number): Promise<void> {
 
 export interface ApprovalServiceOptions {
   autoApprovePatterns?: readonly string[];
+  commandDenylist?: readonly string[];
   pollIntervalMs?: number;
   timeoutMs?: number;
 }
@@ -29,6 +31,7 @@ export interface ApprovalServiceOptions {
  */
 export class ApprovalService {
   private readonly autoApprovePatterns: readonly string[];
+  private readonly commandDenylist: readonly string[];
   private readonly pollIntervalMs: number;
   private readonly timeoutMs: number;
 
@@ -40,11 +43,30 @@ export class ApprovalService {
     options: ApprovalServiceOptions = {},
   ) {
     this.autoApprovePatterns = options.autoApprovePatterns ?? DEFAULT_AUTO_APPROVE_PATTERNS;
+    this.commandDenylist = options.commandDenylist ?? DEFAULT_COMMAND_DENYLIST;
     this.pollIntervalMs = options.pollIntervalMs ?? 1000;
     this.timeoutMs = options.timeoutMs ?? 10 * 60 * 1000;
   }
 
   async handle(taskId: string, request: PermissionRequest): Promise<PermissionDecision> {
+    const command = request.toolCall?.rawInput?.command;
+    if (command) {
+      const denylistMatch = checkCommandDenylist(command, this.commandDenylist);
+      if (denylistMatch.blocked) {
+        const approval = this.approvals.create(taskId, request as Record<string, unknown>);
+        this.approvals.decide(approval.id, "denied");
+        this.events.append({
+          event: "APPROVAL_DENIED",
+          taskId,
+          actor: "policy",
+          data: { approvalId: approval.id, reason: denylistMatch.reason, hardBlock: true },
+        });
+        // A hard-blocked command is never presented to the user at all —
+        // there is nothing to approve, so no WAITING_USER/notification.
+        return this.toDecision(request, pickRejectOption(request));
+      }
+    }
+
     const decision = decideApproval(request, this.autoApprovePatterns);
     const approval = this.approvals.create(taskId, request as Record<string, unknown>);
     this.events.append({

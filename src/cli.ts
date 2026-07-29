@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { KeitraCore } from "./core/keitraCore.js";
 import { runDoctor } from "./core/doctor.js";
 import { ClaudeCodeAdapter } from "./core/agent/adapters/claudeCodeAdapter.js";
+import { CodexAdapter } from "./core/agent/adapters/codexAdapter.js";
 import type { SessionUpdate } from "./core/agent/acpSchemas.js";
 import { SecretaryFlow } from "./core/secretary/secretaryFlow.js";
 import { SecretaryPlanError } from "./core/secretary/secretary.js";
@@ -101,7 +102,10 @@ program
       },
     ) => {
       const core = KeitraCore.open(opts.dataDir, opts.skillsDir);
-      const repo = core.repositories.ensure(opts.repoPath, opts.repoPath.split("/").pop() ?? "repo");
+      const repo = core.repositories.ensure(
+        opts.repoPath,
+        opts.repoPath.split("/").pop() ?? "repo",
+      );
       const newTask = {
         repositoryId: repo.id,
         title,
@@ -145,7 +149,9 @@ program
     if (opts.events) {
       console.log("\n--- events ---");
       for (const event of core.events.listByTaskId(id)) {
-        console.log(`${event.timestamp}  ${event.event}  actor=${event.actor}  ${JSON.stringify(event.data)}`);
+        console.log(
+          `${event.timestamp}  ${event.event}  actor=${event.actor}  ${JSON.stringify(event.data)}`,
+        );
       }
     }
     core.close();
@@ -198,7 +204,11 @@ program
   .option("--data-dir <path>", "override the data directory (default: ~/.keitra)")
   .action((taskId: string, skillName: string, opts: { reason?: string; dataDir?: string }) => {
     const core = KeitraCore.open(opts.dataDir);
-    core.skillService.attach(taskId, skillName, { source: "user", reason: opts.reason, actor: "user" });
+    core.skillService.attach(taskId, skillName, {
+      source: "user",
+      reason: opts.reason,
+      actor: "user",
+    });
     console.log(`Attached '${skillName}' to task ${taskId}`);
     core.close();
   });
@@ -212,7 +222,10 @@ program
   .option("--data-dir <path>", "override the data directory (default: ~/.keitra)")
   .action((taskId: string, skillName: string, opts: { reason?: string; dataDir?: string }) => {
     const core = KeitraCore.open(opts.dataDir);
-    const result = core.skillService.detach(taskId, skillName, { actor: "user", reason: opts.reason });
+    const result = core.skillService.detach(taskId, skillName, {
+      actor: "user",
+      reason: opts.reason,
+    });
     if (!result) {
       console.log(`'${skillName}' was not attached to task ${taskId}`);
     } else {
@@ -228,60 +241,84 @@ program
   .option("--repo-path <path>", "repository path (default: cwd)", process.cwd())
   .option("--data-dir <path>", "override the data directory (default: ~/.keitra)")
   .option("--skills-dir <path>", "override the skills directory", DEFAULT_SKILLS_DIR)
-  .action(async (request: string, opts: { repoPath: string; dataDir?: string; skillsDir: string }) => {
-    const core = KeitraCore.open(opts.dataDir, opts.skillsDir);
-    const repo = core.repositories.ensure(opts.repoPath, opts.repoPath.split("/").pop() ?? "repo");
-    const secretarySkillPath = join(opts.skillsDir, "secretary", "secretary.md");
-    const notifier = new MacNotifier();
-    const approvalService = new ApprovalService(core.approvals, core.events, core.taskService, notifier);
-    const completionCoordinator = new TaskCompletionCoordinator(
-      core.taskService,
-      core.messageService,
-      core.events,
-      core.approvals,
-      core.commands,
-      notifier,
-      () => new ClaudeCodeAdapter({ logsDir: core.paths.logsDir }),
-      secretarySkillPath,
-    );
+  .option("--agent <agent>", "worker agent: claude-code|codex", "claude-code")
+  .action(
+    async (
+      request: string,
+      opts: { repoPath: string; dataDir?: string; skillsDir: string; agent: string },
+    ) => {
+      const core = KeitraCore.open(opts.dataDir, opts.skillsDir);
+      const repo = core.repositories.ensure(
+        opts.repoPath,
+        opts.repoPath.split("/").pop() ?? "repo",
+      );
+      const secretarySkillPath = join(opts.skillsDir, "secretary", "secretary.md");
+      const notifier = new MacNotifier();
+      const approvalService = new ApprovalService(
+        core.approvals,
+        core.events,
+        core.taskService,
+        notifier,
+      );
+      const workerAdapterFactory = (): ClaudeCodeAdapter | CodexAdapter =>
+        opts.agent === "codex"
+          ? new CodexAdapter()
+          : new ClaudeCodeAdapter({ logsDir: core.paths.logsDir });
+      const completionCoordinator = new TaskCompletionCoordinator(
+        core.taskService,
+        core.messageService,
+        core.events,
+        core.approvals,
+        core.commands,
+        notifier,
+        () => new ClaudeCodeAdapter({ logsDir: core.paths.logsDir }),
+        secretarySkillPath,
+      );
 
-    const flow = new SecretaryFlow(
-      core.taskService,
-      core.taskWorktrees,
-      core.messageService,
-      core.events,
-      core.sessions,
-      () => new ClaudeCodeAdapter({ logsDir: core.paths.logsDir }),
-      () => new ClaudeCodeAdapter({ logsDir: core.paths.logsDir }),
-      secretarySkillPath,
-      approvalService,
-      completionCoordinator,
-    );
+      const flow = new SecretaryFlow(
+        core.taskService,
+        core.taskWorktrees,
+        core.messageService,
+        core.events,
+        core.sessions,
+        () => new ClaudeCodeAdapter({ logsDir: core.paths.logsDir }),
+        workerAdapterFactory,
+        secretarySkillPath,
+        approvalService,
+        completionCoordinator,
+        core.concurrencyGate,
+      );
 
-    console.log("Secretary is planning...");
-    try {
-      const result = await flow.ask(request, {
-        repoPath: opts.repoPath,
-        repositoryId: repo.id,
-        onAgentText: (chunk) => process.stdout.write(chunk),
-      });
-      console.log(`\n\nTask:     ${result.task.id} (${result.task.status})`);
-      console.log(`Title:    ${result.plan.plan.title}`);
-      console.log(`Priority: ${result.plan.plan.priority}`);
-      console.log(`Skills:   ${result.plan.plan.skills.join(", ") || "(none)"}`);
-      console.log(`Worktree: ${result.task.worktreePath}`);
-      console.log(`[stopReason: ${result.agentStopReason}]`);
-    } catch (err) {
-      if (err instanceof SecretaryPlanError) {
-        console.error(`Secretary failed to produce a valid plan: ${err.message}`);
-        process.exitCode = 1;
-      } else {
-        throw err;
+      console.log("Secretary is planning...");
+      try {
+        const result = await flow.ask(request, {
+          repoPath: opts.repoPath,
+          repositoryId: repo.id,
+          onAgentText: (chunk) => process.stdout.write(chunk),
+        });
+        console.log(`\n\nTask:     ${result.task.id} (${result.task.status})`);
+        console.log(`Title:    ${result.plan.plan.title}`);
+        console.log(`Priority: ${result.plan.plan.priority}`);
+        console.log(`Skills:   ${result.plan.plan.skills.join(", ") || "(none)"}`);
+        console.log(`Worktree: ${result.task.worktreePath}`);
+        if (result.queued) {
+          console.log(`Queued: waiting for capacity (${result.reason})`);
+          console.log(`Run \`keitra queue:process\` once a slot frees up.`);
+        } else {
+          console.log(`[stopReason: ${result.agentStopReason}]`);
+        }
+      } catch (err) {
+        if (err instanceof SecretaryPlanError) {
+          console.error(`Secretary failed to produce a valid plan: ${err.message}`);
+          process.exitCode = 1;
+        } else {
+          throw err;
+        }
+      } finally {
+        core.close();
       }
-    } finally {
-      core.close();
-    }
-  });
+    },
+  );
 
 program
   .command("approval:list")
@@ -295,7 +332,8 @@ program
       console.log("No pending approvals.");
     }
     for (const approval of pending) {
-      const title = (approval.request as { toolCall?: { title?: string } }).toolCall?.title ?? "(unknown)";
+      const title =
+        (approval.request as { toolCall?: { title?: string } }).toolCall?.title ?? "(unknown)";
       console.log(`${approval.id}  ${title}  (requested ${approval.createdAt})`);
     }
     core.close();
@@ -336,6 +374,75 @@ program
     const { App } = await import("./tui/App.js");
     const instance = render(React.createElement(App, { core, repoPath: opts.repoPath }));
     await instance.waitUntilExit();
+    core.close();
+  });
+
+const PRIORITY_RANK: Record<string, number> = { urgent: 0, high: 1, normal: 2, low: 3 };
+
+program
+  .command("queue:process")
+  .description("Resume queued (PREPARING) tasks that are waiting for agent capacity")
+  .option("--repo-path <path>", "repository path for resumed tasks (default: cwd)", process.cwd())
+  .option("--data-dir <path>", "override the data directory (default: ~/.keitra)")
+  .option("--skills-dir <path>", "override the skills directory", DEFAULT_SKILLS_DIR)
+  .action(async (opts: { repoPath: string; dataDir?: string; skillsDir: string }) => {
+    const core = KeitraCore.open(opts.dataDir, opts.skillsDir);
+    const secretarySkillPath = join(opts.skillsDir, "secretary", "secretary.md");
+    const notifier = new MacNotifier();
+    const approvalService = new ApprovalService(
+      core.approvals,
+      core.events,
+      core.taskService,
+      notifier,
+    );
+    const completionCoordinator = new TaskCompletionCoordinator(
+      core.taskService,
+      core.messageService,
+      core.events,
+      core.approvals,
+      core.commands,
+      notifier,
+      () => new ClaudeCodeAdapter({ logsDir: core.paths.logsDir }),
+      secretarySkillPath,
+    );
+    const flow = new SecretaryFlow(
+      core.taskService,
+      core.taskWorktrees,
+      core.messageService,
+      core.events,
+      core.sessions,
+      () => new ClaudeCodeAdapter({ logsDir: core.paths.logsDir }),
+      () => new ClaudeCodeAdapter({ logsDir: core.paths.logsDir }),
+      secretarySkillPath,
+      approvalService,
+      completionCoordinator,
+      core.concurrencyGate,
+    );
+
+    const queued = core.taskService
+      .list()
+      .filter((t) => t.status === "PREPARING")
+      .sort(
+        (a, b) =>
+          (PRIORITY_RANK[a.priority] ?? 9) - (PRIORITY_RANK[b.priority] ?? 9) ||
+          a.createdAt.localeCompare(b.createdAt),
+      );
+
+    if (queued.length === 0) {
+      console.log("No queued tasks waiting for capacity.");
+      core.close();
+      return;
+    }
+
+    for (const task of queued) {
+      console.log(`Resuming task ${task.id} (${task.title})...`);
+      const result = await flow.resumeQueuedTask(task.id, { repoPath: opts.repoPath });
+      if ("queued" in result) {
+        console.log(`  still queued: ${result.reason}`);
+        continue;
+      }
+      console.log(`  -> ${result.task.status} [stopReason: ${result.stopReason}]`);
+    }
     core.close();
   });
 

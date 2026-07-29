@@ -55,7 +55,7 @@ describe("AcpClient", () => {
     const promise = client.request("initialize", { protocolVersion: 1 });
     await new Promise((r) => setImmediate(r));
 
-    const sentMsg = JSON.parse(written[0]);
+    const sentMsg = JSON.parse(written[0]!);
     expect(sentMsg.method).toBe("initialize");
     child.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: sentMsg.id, result: { ok: true } }) + "\n");
 
@@ -104,7 +104,7 @@ describe("AcpClient", () => {
     await new Promise((r) => setImmediate(r));
     await new Promise((r) => setImmediate(r));
 
-    const reply = JSON.parse(written[0]);
+    const reply = JSON.parse(written[0]!);
     expect(reply).toEqual({
       jsonrpc: "2.0",
       id: 42,

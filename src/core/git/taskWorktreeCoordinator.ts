@@ -9,6 +9,7 @@ import type { SkillService } from "../skills/skillService.js";
 import { loadSkills } from "../skills/skillLoader.js";
 import { selectSkills } from "../skills/skillSelector.js";
 import { injectSkills } from "../skills/skillInjector.js";
+import { ensureWithinRoot } from "../security/pathGuard.js";
 
 /**
  * Wires task creation/cancellation to worktree creation/removal, per Phase 4's
@@ -38,6 +39,10 @@ export class TaskWorktreeCoordinator {
       input.repoName ?? input.repoPath.split("/").filter(Boolean).pop() ?? "repo",
       task.id,
     );
+    // Defense in depth: worktreePathFor() already slugifies the task title,
+    // but this is the hard boundary that guarantees we never operate outside
+    // the configured worktree_root, however the path was constructed.
+    ensureWithinRoot(worktreePath, this.config.worktree_root);
 
     await this.worktrees.createWorktree({
       repoPath: input.repoPath,

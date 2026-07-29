@@ -7,13 +7,22 @@ import type { EventRepository } from "../db/repositories/eventRepository.js";
 import type { SessionRepository } from "../db/repositories/sessionRepository.js";
 import type { ApprovalService } from "../approvals/approvalService.js";
 import type { TaskCompletionCoordinator } from "../completion/taskCompletionCoordinator.js";
+import type { ConcurrencyGate } from "../concurrency/concurrencyGate.js";
 import { loadRepositoryConfig } from "../config/repositoryConfig.js";
 import { Secretary, type SecretaryPlanResult } from "./secretary.js";
 
 export interface AskResult {
+  queued: false;
   task: Task;
   plan: SecretaryPlanResult;
   agentStopReason: string;
+}
+
+export interface QueuedResult {
+  queued: true;
+  task: Task;
+  plan: SecretaryPlanResult;
+  reason: string;
 }
 
 export interface AskOptions {
@@ -26,8 +35,12 @@ export interface AskOptions {
 /**
  * The end-to-end flow behind `keitra ask`: the secretary plans the task,
  * the plan is persisted (task + worktree + skills + SECRETARY_PLAN_CREATED
- * event), the task is advanced to WORKING, and the working agent is started
- * with the plan's description as its first prompt.
+ * event). If capacity allows (see ConcurrencyGate), the working agent is
+ * started immediately with the plan's description as its first prompt;
+ * otherwise the task stays in PREPARING — ready to run, waiting for a slot —
+ * and `keitra queue:process` (or another `ask`/`queue:process` invocation
+ * later) is what actually resumes it. There is no daemon that does this on
+ * its own (see Phase 8's README note).
  */
 export class SecretaryFlow {
   constructor(
@@ -41,9 +54,10 @@ export class SecretaryFlow {
     private readonly secretarySkillPath: string,
     private readonly approvalService: ApprovalService,
     private readonly completionCoordinator: TaskCompletionCoordinator,
+    private readonly concurrencyGate: ConcurrencyGate,
   ) {}
 
-  async ask(userRequest: string, opts: AskOptions): Promise<AskResult> {
+  async ask(userRequest: string, opts: AskOptions): Promise<AskResult | QueuedResult> {
     const secretary = new Secretary(this.secretaryAdapterFactory(), this.secretarySkillPath);
     const plan = await secretary.plan(userRequest, { cwd: opts.repoPath });
 
@@ -75,10 +89,59 @@ export class SecretaryFlow {
       actor: "secretary",
       reason: "secretary produced a plan",
     });
-    this.taskService.transition(task.id, "PREPARING", {
+    const prepared = this.taskService.transition(task.id, "PREPARING", {
       actor: "secretary",
       reason: "worktree and skills ready",
     });
+
+    const decision = this.concurrencyGate.check(opts.repositoryId);
+    if (!decision.allowed) {
+      this.events.append({
+        event: "TASK_QUEUED_FOR_CAPACITY",
+        taskId: task.id,
+        actor: "system",
+        data: { reason: decision.reason },
+      });
+      return { queued: true, task: prepared, plan, reason: decision.reason! };
+    }
+
+    const { task: finalTask, stopReason } = await this.runWorkingAgent(prepared, {
+      repoPath: opts.repoPath,
+      userRequest,
+      description: plan.plan.description,
+      onAgentText: opts.onAgentText,
+    });
+
+    return { queued: false, task: finalTask, plan, agentStopReason: stopReason };
+  }
+
+  /** Resumes a task that was left in PREPARING by `ask()` because capacity wasn't available. */
+  async resumeQueuedTask(
+    taskId: string,
+    opts: { repoPath: string; onAgentText?: (chunk: string) => void },
+  ): Promise<{ task: Task; stopReason: string } | { queued: true; reason: string }> {
+    const task = this.taskService.get(taskId);
+    const decision = this.concurrencyGate.check(task.repositoryId);
+    if (!decision.allowed) {
+      return { queued: true, reason: decision.reason! };
+    }
+    return this.runWorkingAgent(task, {
+      repoPath: opts.repoPath,
+      userRequest: task.title,
+      description: task.description,
+      onAgentText: opts.onAgentText,
+    });
+  }
+
+  private async runWorkingAgent(
+    task: Task,
+    opts: {
+      repoPath: string;
+      userRequest: string;
+      description: string;
+      onAgentText?: (chunk: string) => void;
+    },
+  ): Promise<{ task: Task; stopReason: string }> {
     this.taskService.transition(task.id, "WORKING", {
       actor: "secretary",
       reason: "launching working agent",
@@ -108,13 +171,13 @@ export class SecretaryFlow {
     });
 
     this.messageService.send(
-      { taskId: task.id, sessionId: session.id, role: "secretary", content: plan.plan.description },
+      { taskId: task.id, sessionId: session.id, role: "secretary", content: opts.description },
       "secretary",
     );
 
     let stopReason: string;
     try {
-      const promptResult = await worker.prompt(sessionId, plan.plan.description || userRequest);
+      const promptResult = await worker.prompt(sessionId, opts.description || opts.userRequest);
       stopReason = promptResult.stopReason;
     } finally {
       this.messageService.send(
@@ -140,6 +203,6 @@ export class SecretaryFlow {
       stopReason,
     });
 
-    return { task: finalTask, plan, agentStopReason: stopReason };
+    return { task: finalTask, stopReason };
   }
 }

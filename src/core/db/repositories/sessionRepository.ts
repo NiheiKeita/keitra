@@ -61,4 +61,23 @@ export class SessionRepository {
       .all(taskId) as AgentSessionRow[];
     return rows.map(toAgentSession);
   }
+
+  /** Sessions still occupying a "slot" (spawned but not yet stopped/crashed). */
+  countActive(): number {
+    const row = this.db
+      .prepare(`SELECT COUNT(*) as count FROM agent_sessions WHERE status IN ('starting', 'running')`)
+      .get() as { count: number };
+    return row.count;
+  }
+
+  countActiveForRepository(repositoryId: string): number {
+    const row = this.db
+      .prepare(
+        `SELECT COUNT(*) as count FROM agent_sessions s
+         JOIN tasks t ON t.id = s.task_id
+         WHERE s.status IN ('starting', 'running') AND t.repository_id = ?`,
+      )
+      .get(repositoryId) as { count: number };
+    return row.count;
+  }
 }
