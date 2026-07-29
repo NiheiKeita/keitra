@@ -170,3 +170,51 @@ in [docs/acp-observed-schema.md](./docs/acp-observed-schema.md):
   default and the agent silently stalls. Phase 6 auto-approves everything
   (acceptable since the agent only touches its own isolated worktree); a real
   approval queue is Phase 7's job.
+
+## Phase 8: Ink TUI
+
+```bash
+npm run build
+node dist/cli.js tui
+```
+
+Layout (per the implementation plan's 5-pane design):
+
+```
+┌──────────────────────┬──────────────┐
+│ 会話 / ログ          │ タスク一覧   │
+├──────────────────────┼──────────────┤
+│ タスク詳細           │ Agent一覧    │
+├──────────────────────┴──────────────┤
+│ 入力欄                              │
+└─────────────────────────────────────┘
+```
+
+Keybindings: `↑`/`↓` or `j`/`k` select a task, `Tab` cycles the
+会話/ログ pane between secretary / agent / raw-event-log views, `i` focuses
+the input bar (submit with `Enter`, `Esc` to cancel), `q` or `Ctrl+C` quits.
+
+The TUI never talks to ACP directly — it only polls `KeitraCore`'s
+repositories (`taskService.list()`, `events`, `messageService`, `sessions`)
+on a fixed 200ms interval via `usePolling()`, and only the last 200 lines of
+any log/conversation are kept. This means a flood of ACP events can't make
+the UI stutter: React re-renders at most once per tick no matter how fast
+the underlying SQLite rows change, satisfying the plan's "batch render,
+don't re-render raw events directly" requirement. Because all state lives in
+SQLite, restarting the TUI shows exactly where things left off — there is no
+separate in-memory TUI state to lose.
+
+Submitting a request from the input bar does **not** run `ask` in the TUI's
+own process. It spawns `keitra ask ...` as a **detached, unref'd child
+process** and immediately returns — closing the TUI does not kill it, and
+its progress becomes visible next time anything polls the DB (in the TUI or
+via `task:show`). This is a deliberate scope cut: the plan's Phase 8 goal
+("TUIを閉じても担当AIの処理が継続する（Daemon分離）") literally asks for a
+daemon, but a real daemon (a supervised long-running process the TUI attaches
+to over IPC, surviving reboots, restartable independent of any single `keitra`
+invocation) is a substantially bigger undertaking than fits here. The
+detached-subprocess approach gets the same *user-visible* behavior — closing
+the TUI doesn't stop in-flight work — without that infrastructure. A proper
+daemon is likely needed before Phase 9's concurrency limits can be enforced
+globally (right now, two separate `keitra ask` processes have no shared view
+of "how many agents are currently running").

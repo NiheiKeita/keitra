@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import React from "react";
 import { Command } from "commander";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -321,6 +322,20 @@ program
     const core = KeitraCore.open(opts.dataDir);
     const approval = core.approvals.decide(Number(approvalId), "denied");
     console.log(`Approval ${approval.id} denied.`);
+    core.close();
+  });
+
+program
+  .command("tui")
+  .description("Launch the interactive TUI")
+  .option("--data-dir <path>", "override the data directory (default: ~/.keitra)")
+  .option("--repo-path <path>", "repository path (default: cwd)", process.cwd())
+  .action(async (opts: { dataDir?: string; repoPath: string }) => {
+    const core = KeitraCore.open(opts.dataDir);
+    const { render } = await import("ink");
+    const { App } = await import("./tui/App.js");
+    const instance = render(React.createElement(App, { core, repoPath: opts.repoPath }));
+    await instance.waitUntilExit();
     core.close();
   });
 
