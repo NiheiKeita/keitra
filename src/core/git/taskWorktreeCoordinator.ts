@@ -1,0 +1,71 @@
+import type { NewTask, Task } from "../domain/task.js";
+import type { TaskService } from "../tasks/taskService.js";
+import type { TaskRepository } from "../db/repositories/taskRepository.js";
+import type { EventRepository } from "../db/repositories/eventRepository.js";
+import type { KeitraConfig } from "../config/configLoader.js";
+import { loadRepositoryConfig } from "../config/repositoryConfig.js";
+import { WorktreeManager, branchNameFor, worktreePathFor } from "./worktreeManager.js";
+
+/**
+ * Wires task creation/cancellation to worktree creation/removal, per Phase 4's
+ * goal: creating a task automatically creates a branch+worktree, and
+ * cancelling (or completing) a task cleans it up.
+ */
+export class TaskWorktreeCoordinator {
+  constructor(
+    private readonly taskService: TaskService,
+    private readonly tasks: TaskRepository,
+    private readonly events: EventRepository,
+    private readonly config: KeitraConfig,
+    private readonly worktrees: WorktreeManager = new WorktreeManager(),
+  ) {}
+
+  async createTaskWithWorktree(
+    input: NewTask & { repoPath: string; repoName?: string },
+    actor = "user",
+  ): Promise<Task> {
+    const task = this.taskService.create(input, actor);
+    const repoConfig = loadRepositoryConfig(input.repoPath);
+    const branchName = branchNameFor(this.config.branch_prefix, task.id, task.title);
+    const worktreePath = worktreePathFor(
+      this.config.worktree_root,
+      input.repoName ?? input.repoPath.split("/").filter(Boolean).pop() ?? "repo",
+      task.id,
+    );
+
+    await this.worktrees.createWorktree({
+      repoPath: input.repoPath,
+      worktreePath,
+      branchName,
+      baseBranch: repoConfig.base_branch,
+    });
+
+    const updated = this.tasks.updateWorktree(task.id, branchName, worktreePath);
+    this.events.append({
+      event: "WORKTREE_CREATED",
+      taskId: task.id,
+      actor,
+      data: { branchName, worktreePath, baseBranch: repoConfig.base_branch },
+    });
+    return updated;
+  }
+
+  async cancelAndCleanup(
+    taskId: string,
+    repoPath: string,
+    opts: { actor: string; reason?: string; force?: boolean },
+  ): Promise<Task> {
+    const cancelled = this.taskService.cancel(taskId, opts);
+    if (cancelled.worktreePath) {
+      await this.worktrees.removeWorktree(repoPath, cancelled.worktreePath, { force: opts.force });
+      this.events.append({
+        event: "WORKTREE_REMOVED",
+        taskId,
+        actor: opts.actor,
+        data: { worktreePath: cancelled.worktreePath },
+      });
+      return this.tasks.updateWorktree(taskId, null, null);
+    }
+    return cancelled;
+  }
+}

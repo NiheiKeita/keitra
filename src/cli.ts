@@ -68,26 +68,40 @@ program
 
 program
   .command("task:create")
-  .description("Create a task for the current repository")
+  .description("Create a task for the current repository (also creates a branch + worktree)")
   .argument("<title>", "task title")
   .option("-d, --description <text>", "task description", "")
   .option("-p, --priority <priority>", "low|normal|high|urgent", "normal")
   .option("--data-dir <path>", "override the data directory (default: ~/.keitra)")
   .option("--repo-path <path>", "repository path (default: cwd)", process.cwd())
+  .option("--no-worktree", "skip creating a git worktree/branch for this task")
   .action(
-    (
+    async (
       title: string,
-      opts: { description: string; priority: string; dataDir?: string; repoPath: string },
+      opts: {
+        description: string;
+        priority: string;
+        dataDir?: string;
+        repoPath: string;
+        worktree: boolean;
+      },
     ) => {
       const core = KeitraCore.open(opts.dataDir);
       const repo = core.repositories.ensure(opts.repoPath, opts.repoPath.split("/").pop() ?? "repo");
-      const task = core.taskService.create({
+      const newTask = {
         repositoryId: repo.id,
         title,
         description: opts.description,
         priority: opts.priority as never,
-      });
+      };
+      const task = opts.worktree
+        ? await core.taskWorktrees.createTaskWithWorktree({ ...newTask, repoPath: opts.repoPath })
+        : core.taskService.create(newTask);
       console.log(`Created task ${task.id} (${task.status})`);
+      if (task.worktreePath) {
+        console.log(`Branch:   ${task.branchName}`);
+        console.log(`Worktree: ${task.worktreePath}`);
+      }
       core.close();
     },
   );
@@ -125,15 +139,26 @@ program
 
 program
   .command("task:cancel")
-  .description("Cancel a task")
+  .description("Cancel a task and remove its worktree, if any")
   .argument("<id>", "task id")
   .option("-r, --reason <text>", "cancellation reason")
+  .option("--repo-path <path>", "repository path (default: cwd)", process.cwd())
+  .option("--force", "force-remove the worktree even if it has uncommitted changes")
   .option("--data-dir <path>", "override the data directory (default: ~/.keitra)")
-  .action((id: string, opts: { reason?: string; dataDir?: string }) => {
-    const core = KeitraCore.open(opts.dataDir);
-    const task = core.taskService.cancel(id, { actor: "user", reason: opts.reason });
-    console.log(`Task ${task.id} is now ${task.status}`);
-    core.close();
-  });
+  .action(
+    async (
+      id: string,
+      opts: { reason?: string; repoPath: string; force?: boolean; dataDir?: string },
+    ) => {
+      const core = KeitraCore.open(opts.dataDir);
+      const task = await core.taskWorktrees.cancelAndCleanup(id, opts.repoPath, {
+        actor: "user",
+        reason: opts.reason,
+        force: opts.force,
+      });
+      console.log(`Task ${task.id} is now ${task.status}`);
+      core.close();
+    },
+  );
 
 program.parseAsync(process.argv);

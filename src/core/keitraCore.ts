@@ -9,6 +9,7 @@ import { SessionRepository } from "./db/repositories/sessionRepository.js";
 import { RepositoryRepository } from "./db/repositories/repositoryRepository.js";
 import { TaskService } from "./tasks/taskService.js";
 import { MessageService } from "./tasks/messageService.js";
+import { TaskWorktreeCoordinator } from "./git/taskWorktreeCoordinator.js";
 
 export interface KeitraPaths {
   dataDir: string;
@@ -37,6 +38,7 @@ export class KeitraCore {
   readonly repositories: RepositoryRepository;
   readonly taskService: TaskService;
   readonly messageService: MessageService;
+  readonly taskWorktrees: TaskWorktreeCoordinator;
 
   private constructor(paths: KeitraPaths, config: KeitraConfig, db: KeitraDatabase) {
     this.paths = paths;
@@ -49,6 +51,12 @@ export class KeitraCore {
     this.repositories = new RepositoryRepository(db);
     this.taskService = new TaskService(this.tasks, this.events);
     this.messageService = new MessageService(this.messages, this.events);
+    this.taskWorktrees = new TaskWorktreeCoordinator(
+      this.taskService,
+      this.tasks,
+      this.events,
+      config,
+    );
   }
 
   static init(dataDir?: string): KeitraCore {

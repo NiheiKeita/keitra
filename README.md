@@ -62,3 +62,22 @@ before anything is written. `TaskService.resolveInstructions()` implements
 the instruction-priority rule (`user_direct` > `task_description` >
 `repository_default` > `secretary`) and records both the raw instructions and
 the resolution as events.
+
+## Phase 4: Git worktree management
+
+```bash
+npm run build
+node dist/cli.js task:create "Fix login bug" --repo-path /path/to/repo
+# -> creates branch keitra/task-<id>-<slug> and a worktree at
+#    <worktree_root>/<repo-name>/TASK-<id>, recorded as WORKTREE_CREATED
+node dist/cli.js task:cancel <task-id> --repo-path /path/to/repo
+# -> removes the worktree, records WORKTREE_REMOVED, clears branch/worktree
+#    fields on the task
+```
+
+Pass `--no-worktree` to `task:create` to skip worktree creation. Worktree
+creation is idempotent (re-running against an existing worktree/branch is a
+no-op) and safe against a dirty repository (uncommitted changes in the main
+checkout don't block creating a worktree elsewhere). Per-repository settings
+(`base_branch`, `default_skills`, `path_rules`) live in
+`<repo>/.keitra/repository.yaml`.
