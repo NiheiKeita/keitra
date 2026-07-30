@@ -1,4 +1,5 @@
 import type { NewTask, Task } from "../domain/task.js";
+import { existsSync } from "node:fs";
 import type { TaskService } from "../tasks/taskService.js";
 import type { TaskRepository } from "../db/repositories/taskRepository.js";
 import type { EventRepository } from "../db/repositories/eventRepository.js";
@@ -108,5 +109,30 @@ export class TaskWorktreeCoordinator {
       return this.tasks.updateWorktree(taskId, null, null);
     }
     return cancelled;
+  }
+
+  async archiveAndCleanup(
+    taskId: string,
+    repoPath: string,
+    opts: { actor: string; reason?: string; force?: boolean },
+  ): Promise<Task> {
+    const archived = this.taskService.archive(taskId, opts);
+    if (!archived.worktreePath) return archived;
+
+    const existingWorktrees = await this.worktrees.listWorktrees(repoPath);
+    const exists =
+      existsSync(archived.worktreePath) ||
+      existingWorktrees.some((worktree) => worktree.path === archived.worktreePath);
+    if (exists) {
+      await this.worktrees.removeWorktree(repoPath, archived.worktreePath, { force: opts.force });
+    }
+
+    this.events.append({
+      event: "WORKTREE_REMOVED",
+      taskId,
+      actor: opts.actor,
+      data: { worktreePath: archived.worktreePath, alreadyMissing: !exists },
+    });
+    return this.tasks.updateWorktree(taskId, null, null);
   }
 }

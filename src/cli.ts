@@ -261,12 +261,15 @@ program
   .description("Hide a task from the default task list without deleting its history")
   .argument("<id>", "task id")
   .option("-r, --reason <text>", "archive reason")
+  .option("--repo-path <path>", "repository path (default: cwd)", process.cwd())
+  .option("--force", "force-remove the task worktree if it has uncommitted changes")
   .option("--data-dir <path>", "override the data directory (default: ~/.keitra)")
-  .action((id: string, opts: { reason?: string; dataDir?: string }) => {
+  .action(async (id: string, opts: { reason?: string; repoPath: string; force?: boolean; dataDir?: string }) => {
     const core = KeitraCore.open(opts.dataDir);
-    const task = core.taskService.archive(id, {
+    const task = await core.taskWorktrees.archiveAndCleanup(id, opts.repoPath, {
       actor: "user",
       reason: opts.reason,
+      force: opts.force,
     });
     console.log(`Archived task ${task.id}.`);
     core.close();

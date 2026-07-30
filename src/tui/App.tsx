@@ -305,9 +305,10 @@ export function App({ core, repoPath }: AppProps): React.JSX.Element {
       return;
     }
     if ((input === "x" || key.delete) && activeTaskId) {
-      core.taskService.archive(activeTaskId, {
+      void core.taskWorktrees.archiveAndCleanup(activeTaskId, repoPath, {
         actor: "user",
         reason: "archived from TUI",
+        force: true,
       });
       const remainingTasks = tasks.filter((task) => task.id !== activeTaskId);
       setSelectedTaskId(remainingTasks[remainingTasks.length - 1]?.id ?? null);
@@ -322,9 +323,10 @@ export function App({ core, repoPath }: AppProps): React.JSX.Element {
         lastRKey?.taskId === activeTask.id &&
         now - lastRKey.pressedAt <= DOUBLE_R_ARCHIVE_MS
       ) {
-        core.taskService.archive(activeTask.id, {
+        void core.taskWorktrees.archiveAndCleanup(activeTask.id, repoPath, {
           actor: "user",
           reason: "archived from TUI by double-r",
+          force: true,
         });
         const remainingTasks = tasks.filter((task) => task.id !== activeTask.id);
         setSelectedTaskId(remainingTasks[remainingTasks.length - 1]?.id ?? null);

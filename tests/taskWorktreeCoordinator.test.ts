@@ -78,4 +78,28 @@ describe("TaskWorktreeCoordinator", () => {
     const eventTypes = events.listByTaskId(task.id).map((e) => e.event);
     expect(eventTypes).toContain("WORKTREE_REMOVED");
   });
+
+  it("archives a task and removes its worktree", async () => {
+    const task = await coordinator.createTaskWithWorktree({
+      repositoryId: "repo-1",
+      title: "Archive cleanup",
+      description: "",
+      repoPath,
+    });
+    const worktreePath = task.worktreePath!;
+
+    const archived = await coordinator.archiveAndCleanup(task.id, repoPath, {
+      actor: "user",
+      force: true,
+    });
+
+    expect(archived.archivedAt).toBeTruthy();
+    expect(archived.worktreePath).toBeNull();
+    expect(archived.branchName).toBeNull();
+    expect(existsSync(worktreePath)).toBe(false);
+
+    const eventTypes = events.listByTaskId(task.id).map((e) => e.event);
+    expect(eventTypes).toContain("TASK_ARCHIVED");
+    expect(eventTypes).toContain("WORKTREE_REMOVED");
+  });
 });
