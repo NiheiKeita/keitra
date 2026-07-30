@@ -37,6 +37,10 @@ export class TaskService {
     return this.tasks.list();
   }
 
+  listArchived(): Task[] {
+    return this.tasks.listArchived();
+  }
+
   transition(id: string, to: TaskStatus, opts: { actor: string; reason?: string }): Task {
     const task = this.tasks.getById(id);
     if (!canTransition(task.status, to)) {
@@ -71,6 +75,40 @@ export class TaskService {
       taskId: id,
       actor: opts.actor,
       data: { reason: opts.reason },
+    });
+    return updated;
+  }
+
+  archive(id: string, opts: { actor: string; reason?: string }): Task {
+    const updated = this.tasks.archive(id);
+    this.events.append({
+      event: "TASK_ARCHIVED",
+      taskId: id,
+      actor: opts.actor,
+      data: { reason: opts.reason },
+    });
+    return updated;
+  }
+
+  unarchive(id: string, opts: { actor: string; reason?: string }): Task {
+    const updated = this.tasks.unarchive(id);
+    this.events.append({
+      event: "TASK_UNARCHIVED",
+      taskId: id,
+      actor: opts.actor,
+      data: { reason: opts.reason },
+    });
+    return updated;
+  }
+
+  reopen(id: string, opts: { actor: string; reason?: string }): Task {
+    const task = this.tasks.getById(id);
+    const updated = this.tasks.updateStatus(id, "ANALYZING");
+    this.events.append({
+      event: "TASK_REOPENED",
+      taskId: id,
+      actor: opts.actor,
+      data: { from: task.status, to: "ANALYZING", reason: opts.reason },
     });
     return updated;
   }

@@ -41,7 +41,10 @@ keitra ask "Fix the off-by-one bug in the pagination code"
 | `keitra ask "<request>" [--agent claude-code\|codex]` | タスクを計画して最後まで実行 |
 | `keitra task:create "<title>" [-d <desc>] [-p <priority>]` | タスクを手動作成 (`--no-worktree` がなければ worktree も作成) |
 | `keitra task:list` | すべてのタスクを一覧表示 |
+| `keitra task:list --archived` | アーカイブ済みタスクを一覧表示 |
 | `keitra task:show <id> [--events]` | タスクを表示し、必要なら全イベント履歴も表示 |
+| `keitra task:run <id> [--request <text>]` | 保存済みタスクを secretary + 作業担当エージェントで実行 |
+| `keitra task:archive <id>` / `task:unarchive` | 履歴を削除せずにタスクを非表示 / 復元 |
 | `keitra task:cancel <id> [-r <reason>]` | タスクをキャンセルし、worktree を削除 |
 | `keitra skill:list` | skill カタログ (`skills/**/*.md`) を一覧表示 |
 | `keitra skill:attach <taskId> <skillName>` / `skill:detach` | skill を手動で添付 / 解除 |
@@ -253,10 +256,17 @@ node dist/cli.js tui
 └─────────────────────────────────────┘
 ```
 
-キーバインド: `↑` / `↓` または `j` / `k` でタスク選択、`Tab` で
-会話 / ログペインを secretary / agent / raw-event-log 表示に切り替え、
-`i` で入力欄にフォーカス (送信は `Enter`、キャンセルは `Esc`)、
-`q` または `Ctrl+C` で終了します。
+起動直後は入力欄にフォーカスしています。命令を書いて `Enter` を押すと実行します。
+タスクが選択されている場合、入力はそのタスクの続きの会話として保存され、
+follow-up として実行されます。左ペインはデフォルトで agent のレスポンスだけを
+表示し、`Tab` で raw log に切り替えられます。入力欄、タスク一覧、
+レスポンス / ログペインはクリックでもフォーカスできます。タスク行をクリックすると、
+そのタスクを選択します。キーバインド: `Enter` で入力欄へ移動
+(入力欄にいる場合は送信)、`Esc` でタスク一覧へフォーカス、`i` で入力欄へ戻る、
+`n` でタスク未選択の新規作成モード、`↑` / `↓` または `j` / `k` で
+タスク選択、`r` で選択中タスクを再実行、`r` を素早く 2 回、`x`、または `Delete` で
+選択中タスクをアーカイブ、`Tab` で会話 / ログペインを secretary / agent / raw-event-log 表示に
+切り替え、`q` または `Ctrl+C` で終了します。
 
 TUI は ACP と直接話しません。固定 200ms 間隔の `usePolling()` で
 `KeitraCore` の repository (`taskService.list()`、`events`、
@@ -268,10 +278,11 @@ TUI は ACP と直接話しません。固定 200ms 間隔の `usePolling()` で
 状態はすべて SQLite にあるため、TUI を再起動しても直前の状態がそのまま表示され、
 別のインメモリ TUI 状態を失うことはありません。
 
-入力欄からリクエストを送信しても、TUI 自身のプロセス内では `ask` を実行しません。
-代わりに `keitra ask ...` を detached かつ unref 済みの子プロセスとして起動し、
-すぐに戻ります。TUI を閉じてもその子プロセスは止まらず、進捗は次に DB が
-ポーリングされたとき (TUI または `task:show`) に見えるようになります。
+入力欄からリクエストを送信すると、まずその内容をタスクとして保存し、
+同じタスクの会話ログに user message として記録します。その後、TUI 自身の
+プロセス内では実行せず、`keitra task:run ...` を detached かつ unref 済みの
+子プロセスとして起動してすぐに戻ります。TUI を閉じてもその子プロセスは止まらず、
+進捗は次に DB がポーリングされたとき (TUI または `task:show`) に見えるようになります。
 これは意図的なスコープ調整です。計画の Phase 8 ゴール
 「TUIを閉じても担当AIの処理が継続する（Daemon分離）」は文字通りには daemon を
 求めていますが、実際の daemon (TUI が IPC で接続する、監視付きの長寿命プロセス。

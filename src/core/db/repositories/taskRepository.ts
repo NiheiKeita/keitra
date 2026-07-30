@@ -13,6 +13,7 @@ interface TaskRow {
   agent: string;
   branch_name: string | null;
   worktree_path: string | null;
+  archived_at: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -28,6 +29,7 @@ function toTask(row: TaskRow): Task {
     agent: row.agent as Task["agent"],
     branchName: row.branch_name,
     worktreePath: row.worktree_path,
+    archivedAt: row.archived_at,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -73,7 +75,14 @@ export class TaskRepository {
 
   list(): Task[] {
     const rows = this.db
-      .prepare(`SELECT * FROM tasks ORDER BY created_at ASC`)
+      .prepare(`SELECT * FROM tasks WHERE archived_at IS NULL ORDER BY created_at ASC`)
+      .all() as TaskRow[];
+    return rows.map(toTask);
+  }
+
+  listArchived(): Task[] {
+    const rows = this.db
+      .prepare(`SELECT * FROM tasks WHERE archived_at IS NOT NULL ORDER BY archived_at DESC`)
       .all() as TaskRow[];
     return rows.map(toTask);
   }
@@ -105,6 +114,26 @@ export class TaskRepository {
          updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = @id`,
       )
       .run({ id, branchName, worktreePath });
+    return this.getById(id);
+  }
+
+  archive(id: string): Task {
+    this.db
+      .prepare(
+        `UPDATE tasks SET archived_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
+         updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = @id`,
+      )
+      .run({ id });
+    return this.getById(id);
+  }
+
+  unarchive(id: string): Task {
+    this.db
+      .prepare(
+        `UPDATE tasks SET archived_at = NULL,
+         updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = @id`,
+      )
+      .run({ id });
     return this.getById(id);
   }
 }

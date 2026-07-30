@@ -47,6 +47,43 @@ describe("TaskService", () => {
     expect(events).toContain("TASK_CANCELLED");
   });
 
+  it("archives and unarchives a task without changing its status", () => {
+    const task = service.create({ repositoryId: "repo-1", title: "A", description: "" });
+    const archived = service.archive(task.id, { actor: "user", reason: "hide clutter" });
+
+    expect(archived.status).toBe("QUEUED");
+    expect(archived.archivedAt).toBeTruthy();
+    expect(service.list()).toHaveLength(0);
+    expect(service.listArchived()).toHaveLength(1);
+
+    const unarchived = service.unarchive(task.id, { actor: "user" });
+    expect(unarchived.archivedAt).toBeNull();
+    expect(service.list()).toHaveLength(1);
+
+    const events = new EventRepository(db).listByTaskId(task.id).map((e) => e.event);
+    expect(events).toContain("TASK_ARCHIVED");
+    expect(events).toContain("TASK_UNARCHIVED");
+  });
+
+  it("reopens a task for continuing an existing conversation", () => {
+    const task = service.create({ repositoryId: "repo-1", title: "A", description: "" });
+    service.transition(task.id, "ANALYZING", { actor: "secretary" });
+    service.transition(task.id, "PREPARING", { actor: "secretary" });
+    service.transition(task.id, "WORKING", { actor: "secretary" });
+    service.transition(task.id, "TESTING", { actor: "secretary" });
+    service.transition(task.id, "REVIEWING", { actor: "secretary" });
+    service.transition(task.id, "DONE", { actor: "secretary" });
+
+    const reopened = service.reopen(task.id, {
+      actor: "user",
+      reason: "continue conversation",
+    });
+
+    expect(reopened.status).toBe("ANALYZING");
+    const events = new EventRepository(db).listByTaskId(task.id).map((e) => e.event);
+    expect(events).toContain("TASK_REOPENED");
+  });
+
   it("changes priority and records TASK_PRIORITY_CHANGED", () => {
     const task = service.create({ repositoryId: "repo-1", title: "A", description: "" });
     const updated = service.changePriority(task.id, "urgent", { actor: "user" });

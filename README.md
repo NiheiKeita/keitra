@@ -40,7 +40,10 @@ checks — not just "the agent stopped talking".
 | `keitra ask "<request>" [--agent claude-code\|codex]` | Plan + run a task end-to-end |
 | `keitra task:create "<title>" [-d <desc>] [-p <priority>]` | Create a task manually (with worktree, unless `--no-worktree`) |
 | `keitra task:list` | List all tasks |
+| `keitra task:list --archived` | List archived tasks |
 | `keitra task:show <id> [--events]` | Show a task, optionally its full event history |
+| `keitra task:run <id> [--request <text>]` | Run a saved task through the secretary + working agent |
+| `keitra task:archive <id>` / `task:unarchive` | Hide/restore a task without deleting its history |
 | `keitra task:cancel <id> [-r <reason>]` | Cancel a task and remove its worktree |
 | `keitra skill:list` | List the skill catalog (`skills/**/*.md`) |
 | `keitra skill:attach <taskId> <skillName>` / `skill:detach` | Manually attach/detach a skill |
@@ -245,9 +248,18 @@ Layout (per the implementation plan's 5-pane design):
 └─────────────────────────────────────┘
 ```
 
-Keybindings: `↑`/`↓` or `j`/`k` select a task, `Tab` cycles the
-会話/ログ pane between secretary / agent / raw-event-log views, `i` focuses
-the input bar (submit with `Enter`, `Esc` to cancel), `q` or `Ctrl+C` quits.
+The input bar is focused on startup: type a request and press `Enter` to
+launch it. If a task is selected, input is appended to that task's conversation
+and run as a follow-up; otherwise a new task is saved. The left pane shows
+agent responses by default, with raw logs available via `Tab`. You can also
+click the input bar, task list, or response/log pane to move focus there;
+clicking a task row selects that task. Keybindings:
+`Enter` focuses the input bar (and sends when the input bar is already focused),
+`Esc` moves focus to the task list, `i` returns focus to the input bar,
+`n` starts a new unselected task draft, `↑`/`↓` or `j`/`k` select a task,
+`r` runs the selected task again, pressing `r` twice quickly or `x` /
+`Delete` archives the selected task, `Tab` cycles the 会話/ログ pane between
+secretary / agent / raw-event-log views, and `q` or `Ctrl+C` quits.
 
 The TUI never talks to ACP directly — it only polls `KeitraCore`'s
 repositories (`taskService.list()`, `events`, `messageService`, `sessions`)
@@ -259,11 +271,12 @@ don't re-render raw events directly" requirement. Because all state lives in
 SQLite, restarting the TUI shows exactly where things left off — there is no
 separate in-memory TUI state to lose.
 
-Submitting a request from the input bar does **not** run `ask` in the TUI's
-own process. It spawns `keitra ask ...` as a **detached, unref'd child
-process** and immediately returns — closing the TUI does not kill it, and
-its progress becomes visible next time anything polls the DB (in the TUI or
-via `task:show`). This is a deliberate scope cut: the plan's Phase 8 goal
+Submitting a request from the input bar first saves it as a task and records
+the text as a user message in that task's conversation log. The TUI then
+spawns `keitra task:run ...` as a **detached, unref'd child process** and
+immediately returns — closing the TUI does not kill it, and its progress
+becomes visible next time anything polls the DB (in the TUI or via
+`task:show`). This is a deliberate scope cut: the plan's Phase 8 goal
 ("TUIを閉じても担当AIの処理が継続する（Daemon分離）") literally asks for a
 daemon, but a real daemon (a supervised long-running process the TUI attaches
 to over IPC, surviving reboots, restartable independent of any single `keitra`

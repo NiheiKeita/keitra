@@ -131,10 +131,12 @@ program
 program
   .command("task:list")
   .description("List all tasks")
+  .option("--archived", "list archived tasks instead")
   .option("--data-dir <path>", "override the data directory (default: ~/.keitra)")
-  .action((opts: { dataDir?: string }) => {
+  .action((opts: { archived?: boolean; dataDir?: string }) => {
     const core = KeitraCore.open(opts.dataDir);
-    for (const task of core.taskService.list()) {
+    const tasks = opts.archived ? core.taskService.listArchived() : core.taskService.list();
+    for (const task of tasks) {
       console.log(`${task.id}  [${task.status}]  ${task.priority.padEnd(6)}  ${task.title}`);
     }
     core.close();
@@ -158,6 +160,131 @@ program
         );
       }
     }
+    core.close();
+  });
+
+program
+  .command("task:run")
+  .description("Run a saved task through the secretary and working agent")
+  .argument("<id>", "task id")
+  .option("--request <text>", "request text to send; defaults to the first saved user message")
+  .option("--repo-path <path>", "repository path (default: cwd)", process.cwd())
+  .option("--data-dir <path>", "override the data directory (default: ~/.keitra)")
+  .option("--skills-dir <path>", "override the skills directory", DEFAULT_SKILLS_DIR)
+  .option("--agent <agent>", "worker agent: claude-code|codex", "claude-code")
+  .action(
+    async (
+      id: string,
+      opts: {
+        request?: string;
+        repoPath: string;
+        dataDir?: string;
+        skillsDir: string;
+        agent: string;
+      },
+    ) => {
+      const core = KeitraCore.open(opts.dataDir, opts.skillsDir);
+      const task = core.taskService.get(id);
+      const request =
+        opts.request ??
+        core.messageService.history(id).find((message) => message.role === "user")?.content ??
+        task.description ??
+        task.title;
+      const secretarySkillPath = join(opts.skillsDir, "secretary", "secretary.md");
+      const notifier = new MacNotifier();
+      const approvalService = new ApprovalService(
+        core.approvals,
+        core.events,
+        core.taskService,
+        notifier,
+      );
+      const workerAdapterFactory = (): ClaudeCodeAdapter | CodexAdapter =>
+        opts.agent === "codex"
+          ? new CodexAdapter()
+          : new ClaudeCodeAdapter({ logsDir: core.paths.logsDir });
+      const completionCoordinator = new TaskCompletionCoordinator(
+        core.taskService,
+        core.messageService,
+        core.events,
+        core.approvals,
+        core.commands,
+        notifier,
+        () => new ClaudeCodeAdapter({ logsDir: core.paths.logsDir }),
+        secretarySkillPath,
+      );
+      const flow = new SecretaryFlow(
+        core.taskService,
+        core.taskWorktrees,
+        core.messageService,
+        core.events,
+        core.sessions,
+        () => new ClaudeCodeAdapter({ logsDir: core.paths.logsDir }),
+        workerAdapterFactory,
+        secretarySkillPath,
+        approvalService,
+        completionCoordinator,
+        core.concurrencyGate,
+      );
+
+      try {
+        const result = await flow.runSavedTask(id, request, {
+          repoPath: opts.repoPath,
+          repositoryId: task.repositoryId,
+          onAgentText: (chunk) => process.stdout.write(chunk),
+        });
+        console.log(`\n\nTask: ${result.task.id} (${result.task.status})`);
+      } catch (err) {
+        try {
+          const current = core.taskService.get(id);
+          if (current.status === "QUEUED") {
+            core.taskService.transition(id, "ANALYZING", {
+              actor: "system",
+              reason: "saved task run failed before planning completed",
+            });
+          }
+          core.taskService.transition(id, "FAILED", {
+            actor: "system",
+            reason: err instanceof Error ? err.message : String(err),
+          });
+        } catch {
+          // Keep the original failure visible if the task could not transition.
+        }
+        throw err;
+      } finally {
+        core.close();
+      }
+    },
+  );
+
+program
+  .command("task:archive")
+  .description("Hide a task from the default task list without deleting its history")
+  .argument("<id>", "task id")
+  .option("-r, --reason <text>", "archive reason")
+  .option("--data-dir <path>", "override the data directory (default: ~/.keitra)")
+  .action((id: string, opts: { reason?: string; dataDir?: string }) => {
+    const core = KeitraCore.open(opts.dataDir);
+    const task = core.taskService.archive(id, {
+      actor: "user",
+      reason: opts.reason,
+    });
+    console.log(`Archived task ${task.id}.`);
+    core.close();
+  });
+
+program
+  .command("task:unarchive")
+  .description("Return an archived task to the default task list")
+  .argument("<id>", "task id")
+  .option("-r, --reason <text>", "unarchive reason")
+  .option("--data-dir <path>", "override the data directory (default: ~/.keitra)")
+  .action((id: string, opts: { reason?: string; dataDir?: string }) => {
+    const core = KeitraCore.open(opts.dataDir);
+    const task = core.taskService.unarchive(id, {
+      actor: "user",
+      reason: opts.reason,
+    });
+    console.log(`Unarchived task ${task.id}.`);
     core.close();
   });
 

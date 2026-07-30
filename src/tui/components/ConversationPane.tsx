@@ -10,24 +10,37 @@ export interface ConversationPaneProps {
   messages: Message[];
   events: TaskEvent[];
   focused: boolean;
+  scrollOffset: number;
 }
 
 /** Only the last N lines are ever rendered — avoids unbounded growth under heavy ACP traffic. */
 const MAX_LINES = 200;
+const VISIBLE_LINES = 9;
 
 export function ConversationPane({
   tab,
   messages,
   events,
   focused,
+  scrollOffset,
 }: ConversationPaneProps): React.JSX.Element {
   const lines =
     tab === "log"
       ? events.slice(-MAX_LINES).map((e) => `${e.timestamp}  ${e.event}  ${e.actor}`)
       : messages
-          .filter((m) => (tab === "secretary" ? m.role === "secretary" || m.role === "user" : true))
+          .filter((m) => m.role === "user" || m.role === "agent")
           .slice(-MAX_LINES)
-          .map((m) => `[${m.role}] ${m.content}`);
+          .flatMap((m) =>
+            m.content.split(/\r?\n/).map((line, i) => (i === 0 ? `[${m.role}] ${line}` : line)),
+          );
+  const maxScrollOffset = Math.max(0, lines.length - VISIBLE_LINES);
+  const clampedScrollOffset = Math.min(scrollOffset, maxScrollOffset);
+  const start = Math.max(0, lines.length - VISIBLE_LINES - clampedScrollOffset);
+  const visibleLines = lines.slice(start, start + VISIBLE_LINES);
+  const scrollLabel =
+    lines.length > VISIBLE_LINES
+      ? ` ${start + 1}-${Math.min(start + VISIBLE_LINES, lines.length)}/${lines.length}`
+      : "";
 
   return (
     <Box
@@ -39,10 +52,11 @@ export function ConversationPane({
       overflow="hidden"
     >
       <Text bold>
-        会話 / ログ — [{tab}]{focused ? " (Tab で切替)" : ""}
+        会話 / ログ — [{tab === "agent" ? "conversation" : tab}]{scrollLabel}
+        {focused ? " (scroll)" : ""}
       </Text>
-      {lines.length === 0 && <Text dimColor>(nothing yet)</Text>}
-      {lines.map((line, i) => (
+      {lines.length === 0 && <Text dimColor>(no conversation yet)</Text>}
+      {visibleLines.map((line, i) => (
         <Text key={i} wrap="truncate-end">
           {line}
         </Text>

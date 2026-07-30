@@ -32,6 +32,16 @@ export class TaskWorktreeCoordinator {
     actor = "user",
   ): Promise<Task> {
     const task = this.taskService.create(input, actor);
+    return this.prepareTaskWithWorktree(task, input, actor);
+  }
+
+  async prepareTaskWithWorktree(
+    task: Task,
+    input: { repoPath: string; repoName?: string; explicitSkills?: string[] },
+    actor = "user",
+  ): Promise<Task> {
+    if (task.worktreePath) return task;
+
     const repoConfig = loadRepositoryConfig(input.repoPath);
     const branchName = branchNameFor(this.config.branch_prefix, task.id, task.title);
     const worktreePath = worktreePathFor(

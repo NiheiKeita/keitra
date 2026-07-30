@@ -73,6 +73,47 @@ export class SecretaryFlow {
       "secretary",
     );
 
+    return this.executePlannedTask(task, plan, userRequest, opts);
+  }
+
+  async runSavedTask(
+    taskId: string,
+    userRequest: string,
+    opts: AskOptions,
+  ): Promise<AskResult | QueuedResult> {
+    let existingTask = this.taskService.get(taskId);
+    if (existingTask.status === "QUEUED") {
+      existingTask = this.taskService.transition(existingTask.id, "ANALYZING", {
+        actor: "secretary",
+        reason: "secretary is planning saved conversation request",
+      });
+    } else if (existingTask.status !== "ANALYZING") {
+      existingTask = this.taskService.reopen(existingTask.id, {
+        actor: "secretary",
+        reason: "continuing saved conversation request",
+      });
+    }
+
+    const secretary = new Secretary(this.secretaryAdapterFactory(), this.secretarySkillPath);
+    const plan = await secretary.plan(userRequest, { cwd: opts.repoPath });
+    const task = await this.taskWorktrees.prepareTaskWithWorktree(
+      existingTask,
+      {
+        repoPath: opts.repoPath,
+        explicitSkills: plan.plan.skills,
+      },
+      "secretary",
+    );
+
+    return this.executePlannedTask(task, plan, userRequest, opts);
+  }
+
+  private async executePlannedTask(
+    task: Task,
+    plan: SecretaryPlanResult,
+    userRequest: string,
+    opts: AskOptions,
+  ): Promise<AskResult | QueuedResult> {
     this.events.append({
       event: "SECRETARY_PLAN_CREATED",
       taskId: task.id,
@@ -85,10 +126,12 @@ export class SecretaryFlow {
       },
     });
 
-    this.taskService.transition(task.id, "ANALYZING", {
-      actor: "secretary",
-      reason: "secretary produced a plan",
-    });
+    if (task.status === "QUEUED") {
+      this.taskService.transition(task.id, "ANALYZING", {
+        actor: "secretary",
+        reason: "secretary produced a plan",
+      });
+    }
     const prepared = this.taskService.transition(task.id, "PREPARING", {
       actor: "secretary",
       reason: "worktree and skills ready",

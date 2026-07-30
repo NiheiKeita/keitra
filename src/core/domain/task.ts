@@ -14,6 +14,7 @@ export interface Task {
   agent: AgentKind;
   branchName: string | null;
   worktreePath: string | null;
+  archivedAt: string | null;
   createdAt: string;
   updatedAt: string;
 }

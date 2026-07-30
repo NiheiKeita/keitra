@@ -11,8 +11,8 @@ export function InputBar({ value, focused, statusMessage }: InputBarProps): Reac
   return (
     <Box flexDirection="column" borderStyle="round" borderColor={focused ? "cyan" : "gray"}>
       <Text>
-        {focused ? "> " : "(i to type) "}
-        {value}
+        {focused ? "> " : "(press i to type) "}
+        {value || (focused ? "ここに命令を入力して Enter" : "")}
         {focused && <Text inverse> </Text>}
       </Text>
       {statusMessage && <Text dimColor>{statusMessage}</Text>}

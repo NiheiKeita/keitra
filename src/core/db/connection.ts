@@ -14,5 +14,15 @@ export function openDatabase(dbPath: string): KeitraDatabase {
   db.pragma("foreign_keys = ON");
   const schema = readFileSync(SCHEMA_PATH, "utf-8");
   db.exec(schema);
+  ensureMigrations(db);
   return db;
+}
+
+function ensureMigrations(db: KeitraDatabase): void {
+  const taskColumns = db
+    .prepare(`PRAGMA table_info(tasks)`)
+    .all() as Array<{ name: string }>;
+  if (!taskColumns.some((column) => column.name === "archived_at")) {
+    db.exec(`ALTER TABLE tasks ADD COLUMN archived_at TEXT`);
+  }
 }

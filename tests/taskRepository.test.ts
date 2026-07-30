@@ -32,6 +32,16 @@ describe("TaskRepository", () => {
     expect(repo.list()).toHaveLength(2);
   });
 
+  it("hides archived tasks from the default list", () => {
+    const archived = repo.create({ repositoryId: "repo-1", title: "A", description: "" });
+    repo.create({ repositoryId: "repo-1", title: "B", description: "" });
+
+    repo.archive(archived.id);
+
+    expect(repo.list().map((task) => task.title)).toEqual(["B"]);
+    expect(repo.listArchived().map((task) => task.title)).toEqual(["A"]);
+  });
+
   it("updates status and priority", () => {
     const task = repo.create({ repositoryId: "repo-1", title: "A", description: "" });
     const updated = repo.updateStatus(task.id, "ANALYZING");

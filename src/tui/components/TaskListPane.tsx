@@ -26,6 +26,7 @@ export function TaskListPane({ tasks, selectedTaskId, focused }: TaskListPanePro
           key={task.id}
           inverse={task.id === selectedTaskId}
           color={STATUS_COLORS[task.status]}
+          wrap="truncate-end"
         >
           [{task.status.padEnd(12)}] {task.title.slice(0, 30)}
         </Text>

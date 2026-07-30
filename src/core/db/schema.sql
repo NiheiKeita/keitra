@@ -17,6 +17,7 @@ CREATE TABLE IF NOT EXISTS tasks (
   agent TEXT NOT NULL DEFAULT 'claude-code',
   branch_name TEXT,
   worktree_path TEXT,
+  archived_at TEXT,
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
   updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
