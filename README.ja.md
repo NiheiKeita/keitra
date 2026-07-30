@@ -21,14 +21,16 @@ keitra init            # 初回セットアップ: ~/.keitra/{keitra.db,config.y
 keitra doctor          # Node バージョン、`claude` CLI、DB を確認
 
 cd /path/to/your/repo
+keitra                  # インタラクティブ TUI を起動
 keitra ask "Fix the off-by-one bug in the pagination code"
 ```
 
-`keitra ask` は一連の処理をまとめて実行します。secretary がタスクを計画し、
-ブランチと git worktree を作成し、適用可能な skill を添付し、作業担当の
-エージェント (デフォルトは Claude Code) を隔離された worktree で実行します。
-最後に、単に「エージェントの発話が止まった」ことではなく、実際の完了判定に
-基づいてタスクを DONE / FAILED / WAITING_USER に更新します。
+サブコマンドなしで `keitra` を実行すると、インタラクティブ TUI が開きます。
+`keitra ask` は同じワークフローをシェルから一度に実行します。secretary が
+タスクを計画し、ブランチと git worktree を作成し、適用可能な skill を添付し、
+作業担当のエージェント (デフォルトは Claude Code) を隔離された worktree で
+実行します。最後に、単に「エージェントの発話が止まった」ことではなく、
+実際の完了判定に基づいてタスクを DONE / FAILED / WAITING_USER に更新します。
 
 ## コマンドリファレンス
 
@@ -46,7 +48,7 @@ keitra ask "Fix the off-by-one bug in the pagination code"
 | `keitra approval:list <taskId>` | タスクの保留中 approval を一覧表示 |
 | `keitra approval:grant <approvalId>` / `approval:deny` | 別ターミナルから保留中 approval を許可 / 拒否 |
 | `keitra queue:process` | エージェント容量不足でキューに入ったタスクを再開 |
-| `keitra tui` | インタラクティブなターミナル UI を起動 |
+| `keitra` / `keitra tui` | インタラクティブなターミナル UI を起動 |
 | `keitra agent:test "<message>"` | 低レベル: Claude Code へ ACP で 1 往復だけ送る |
 
 すべてのコマンドは `--data-dir <path>` を受け付けます

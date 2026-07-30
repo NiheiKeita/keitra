@@ -20,13 +20,15 @@ keitra init            # one-time setup: creates ~/.keitra/{keitra.db,config.yam
 keitra doctor           # sanity-checks Node version, `claude` CLI, DB
 
 cd /path/to/your/repo
+keitra                  # launches the interactive TUI
 keitra ask "Fix the off-by-one bug in the pagination code"
 ```
 
-`keitra ask` does everything in one shot: the secretary plans the task,
-a branch + git worktree are created, applicable skills are attached, the
-working agent (Claude Code by default) runs in that isolated worktree, and
-the task is marked DONE/FAILED/WAITING_USER based on real completion
+Running `keitra` with no subcommand opens the interactive TUI. `keitra ask`
+does the same workflow in one shot from the shell: the secretary plans the
+task, a branch + git worktree are created, applicable skills are attached,
+the working agent (Claude Code by default) runs in that isolated worktree,
+and the task is marked DONE/FAILED/WAITING_USER based on real completion
 checks — not just "the agent stopped talking".
 
 ## Command reference
@@ -45,7 +47,7 @@ checks — not just "the agent stopped talking".
 | `keitra approval:list <taskId>` | List a task's pending approvals |
 | `keitra approval:grant <approvalId>` / `approval:deny` | Resolve a pending approval from another terminal |
 | `keitra queue:process` | Resume tasks queued because agent capacity was full |
-| `keitra tui` | Launch the interactive terminal UI |
+| `keitra` / `keitra tui` | Launch the interactive terminal UI |
 | `keitra agent:test "<message>"` | Low-level: one raw round-trip to Claude Code over ACP |
 
 Every command accepts `--data-dir <path>` (default `~/.keitra`) and most

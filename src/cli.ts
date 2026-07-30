@@ -20,7 +20,11 @@ const DEFAULT_SKILLS_DIR = join(dirname(fileURLToPath(import.meta.url)), "..", "
 
 const program = new Command();
 
-program.name("keitra").description("Terminal manager for AI coding agents").version("0.1.0");
+program
+  .name("keitra")
+  .description("Terminal manager for AI coding agents")
+  .version("0.1.0")
+  .addHelpText("after", "\nRun `keitra` without a command to launch the interactive TUI.");
 
 program
   .command("init")
@@ -363,19 +367,24 @@ program
     core.close();
   });
 
+async function launchTui(opts: { dataDir?: string; repoPath: string }): Promise<void> {
+  const core = KeitraCore.open(opts.dataDir);
+  try {
+    const { render } = await import("ink");
+    const { App } = await import("./tui/App.js");
+    const instance = render(React.createElement(App, { core, repoPath: opts.repoPath }));
+    await instance.waitUntilExit();
+  } finally {
+    core.close();
+  }
+}
+
 program
   .command("tui")
   .description("Launch the interactive TUI")
   .option("--data-dir <path>", "override the data directory (default: ~/.keitra)")
   .option("--repo-path <path>", "repository path (default: cwd)", process.cwd())
-  .action(async (opts: { dataDir?: string; repoPath: string }) => {
-    const core = KeitraCore.open(opts.dataDir);
-    const { render } = await import("ink");
-    const { App } = await import("./tui/App.js");
-    const instance = render(React.createElement(App, { core, repoPath: opts.repoPath }));
-    await instance.waitUntilExit();
-    core.close();
-  });
+  .action(launchTui);
 
 const PRIORITY_RANK: Record<string, number> = { urgent: 0, high: 1, normal: 2, low: 3 };
 
@@ -446,4 +455,5 @@ program
     core.close();
   });
 
-program.parseAsync(process.argv);
+const argv = process.argv.length === 2 ? [...process.argv, "tui"] : process.argv;
+program.parseAsync(argv);
