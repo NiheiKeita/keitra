@@ -227,12 +227,16 @@ program
       );
 
       try {
-        const result = await flow.runSavedTask(id, request, {
+        const result = await flow.runSavedTaskDirect(id, request, {
           repoPath: opts.repoPath,
           repositoryId: task.repositoryId,
           onAgentText: (chunk) => process.stdout.write(chunk),
         });
-        console.log(`\n\nTask: ${result.task.id} (${result.task.status})`);
+        if ("queued" in result) {
+          console.log(`\n\nTask: ${id} queued (${result.reason})`);
+        } else {
+          console.log(`\n\nTask: ${result.task.id} (${result.task.status})`);
+        }
       } catch (err) {
         try {
           const current = core.taskService.get(id);
@@ -497,14 +501,37 @@ program
     core.close();
   });
 
+const ENTER_ALT_SCREEN = "\x1B[?1049h\x1B[2J\x1B[H";
+const EXIT_ALT_SCREEN = "\x1B[?1000l\x1B[?1006l\x1B[?25h\x1B[2J\x1B[H\x1B[?1049l";
+
+let isTuiFullScreen = false;
+
+function enterTuiFullScreen(): void {
+  if (!process.stdout.isTTY || isTuiFullScreen) return;
+
+  process.stdout.write(ENTER_ALT_SCREEN);
+  isTuiFullScreen = true;
+}
+
+function leaveTuiFullScreen(): void {
+  if (!process.stdout.isTTY || !isTuiFullScreen) return;
+
+  process.stdout.write(EXIT_ALT_SCREEN);
+  isTuiFullScreen = false;
+}
+
 async function launchTui(opts: { dataDir?: string; repoPath: string }): Promise<void> {
   const core = KeitraCore.open(opts.dataDir);
+  enterTuiFullScreen();
+  process.once("exit", leaveTuiFullScreen);
   try {
     const { render } = await import("ink");
     const { App } = await import("./tui/App.js");
     const instance = render(React.createElement(App, { core, repoPath: opts.repoPath }));
     await instance.waitUntilExit();
   } finally {
+    process.off("exit", leaveTuiFullScreen);
+    leaveTuiFullScreen();
     core.close();
   }
 }

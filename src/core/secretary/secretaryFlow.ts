@@ -108,6 +108,53 @@ export class SecretaryFlow {
     return this.executePlannedTask(task, plan, userRequest, opts);
   }
 
+  async runSavedTaskDirect(
+    taskId: string,
+    userRequest: string,
+    opts: AskOptions,
+  ): Promise<{ task: Task; stopReason: string } | { queued: true; reason: string }> {
+    let task = this.taskService.get(taskId);
+    if (task.status === "QUEUED") {
+      task = this.taskService.transition(task.id, "ANALYZING", {
+        actor: "system",
+        reason: "preparing saved conversation request",
+      });
+    } else if (task.status !== "ANALYZING") {
+      task = this.taskService.reopen(task.id, {
+        actor: "system",
+        reason: "continuing saved conversation request",
+      });
+    }
+
+    const preparedTask = await this.taskWorktrees.prepareTaskWithWorktree(
+      task,
+      { repoPath: opts.repoPath },
+      "system",
+    );
+    const prepared = this.taskService.transition(preparedTask.id, "PREPARING", {
+      actor: "system",
+      reason: "worktree ready",
+    });
+
+    const decision = this.concurrencyGate.check(opts.repositoryId);
+    if (!decision.allowed) {
+      this.events.append({
+        event: "TASK_QUEUED_FOR_CAPACITY",
+        taskId: prepared.id,
+        actor: "system",
+        data: { reason: decision.reason },
+      });
+      return { queued: true, reason: decision.reason! };
+    }
+
+    return this.runWorkingAgent(prepared, {
+      repoPath: opts.repoPath,
+      userRequest,
+      description: userRequest,
+      onAgentText: opts.onAgentText,
+    });
+  }
+
   private async executePlannedTask(
     task: Task,
     plan: SecretaryPlanResult,
