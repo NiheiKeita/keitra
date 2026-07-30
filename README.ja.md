@@ -1,0 +1,349 @@
+# Keitra
+
+[English README](./README.md)
+
+Agent Client Protocol (ACP) 経由で AI コーディングエージェント
+(Claude Code、Codex CLI) を扱う、ターミナルベースの管理ツールです。
+段階的な実装計画は [IMPLEMENTATION_PLAN.md](./IMPLEMENTATION_PLAN.md) を
+参照してください。この README の後半にある「Phase N」セクションでは、
+各機能の背景、判断理由、実環境で分かったことを補足しています。
+ここではまず、実際にどう使うかをまとめます。
+
+## クイックスタート
+
+```bash
+npm install
+npm run build
+npm link              # `keitra` コマンドを PATH から使えるようにする
+                       # 代わりに `node dist/cli.js <command>` でも実行可能
+
+keitra init            # 初回セットアップ: ~/.keitra/{keitra.db,config.yaml} を作成
+keitra doctor          # Node バージョン、`claude` CLI、DB を確認
+
+cd /path/to/your/repo
+keitra ask "Fix the off-by-one bug in the pagination code"
+```
+
+`keitra ask` は一連の処理をまとめて実行します。secretary がタスクを計画し、
+ブランチと git worktree を作成し、適用可能な skill を添付し、作業担当の
+エージェント (デフォルトは Claude Code) を隔離された worktree で実行します。
+最後に、単に「エージェントの発話が止まった」ことではなく、実際の完了判定に
+基づいてタスクを DONE / FAILED / WAITING_USER に更新します。
+
+## コマンドリファレンス
+
+| コマンド | 内容 |
+|---|---|
+| `keitra init` | `~/.keitra/{keitra.db,config.yaml}` を作成 |
+| `keitra doctor` | Node バージョン、`claude` CLI、DB 接続を確認 |
+| `keitra ask "<request>" [--agent claude-code\|codex]` | タスクを計画して最後まで実行 |
+| `keitra task:create "<title>" [-d <desc>] [-p <priority>]` | タスクを手動作成 (`--no-worktree` がなければ worktree も作成) |
+| `keitra task:list` | すべてのタスクを一覧表示 |
+| `keitra task:show <id> [--events]` | タスクを表示し、必要なら全イベント履歴も表示 |
+| `keitra task:cancel <id> [-r <reason>]` | タスクをキャンセルし、worktree を削除 |
+| `keitra skill:list` | skill カタログ (`skills/**/*.md`) を一覧表示 |
+| `keitra skill:attach <taskId> <skillName>` / `skill:detach` | skill を手動で添付 / 解除 |
+| `keitra approval:list <taskId>` | タスクの保留中 approval を一覧表示 |
+| `keitra approval:grant <approvalId>` / `approval:deny` | 別ターミナルから保留中 approval を許可 / 拒否 |
+| `keitra queue:process` | エージェント容量不足でキューに入ったタスクを再開 |
+| `keitra tui` | インタラクティブなターミナル UI を起動 |
+| `keitra agent:test "<message>"` | 低レベル: Claude Code へ ACP で 1 往復だけ送る |
+
+すべてのコマンドは `--data-dir <path>` を受け付けます
+(デフォルトは `~/.keitra`)。多くのコマンドは `--repo-path <path>` も
+受け付けます (デフォルトは現在のディレクトリ)。各コマンドの詳細な
+オプションは `keitra <command> --help` で確認できます。
+
+リポジトリ固有の設定、たとえばデフォルトで適用する skill、完了判定に使う
+テストコマンド、触ってはいけないパスなどは
+`<repo>/.keitra/repository.yaml` に置きます。形式は下の Phase 4/5/7 を
+参照してください。
+
+## 開発
+
+```bash
+npm install
+npm test        # ユニットテストを実行
+npm run typecheck
+npm run lint
+npm run build
+```
+
+## Phase 1: CLI ブートストラップ
+
+```bash
+npm run build
+node dist/cli.js init      # ~/.keitra/{keitra.db,config.yaml} を作成
+node dist/cli.js doctor    # Node バージョン、claude CLI、DB 接続を確認
+```
+
+`~/.keitra` 以外のディレクトリを使う場合は、どちらのコマンドにも
+`--data-dir <path>` を渡します。
+
+## Phase 2: ACP クライアント (Claude Code)
+
+```bash
+npm run build
+node dist/cli.js agent:test "1+1は?"
+```
+
+これは `@zed-industries/claude-code-acp` を子プロセスとして起動し、
+stdio 上で JSON-RPC 2.0 を話して応答をストリームします。対象セッションの
+`session/update` 通知はすべて
+`~/.keitra/logs/<sessionId>.jsonl` に記録されます。この実装が前提にしている
+実際のメッセージ形状は [docs/acp-observed-schema.md](./docs/acp-observed-schema.md)
+を参照してください。
+
+注意: ACP ブリッジは、環境変数に `CLAUDECODE=1` があると
+(つまり別の Claude Code セッション内でネスト起動されたと判断すると)
+起動を拒否します。`ClaudeCodeAdapter` / `AcpClient` は子プロセスから
+その変数と関連する `CLAUDE_CODE_*` 環境変数を常に取り除くため、
+Keitra 自体を Claude Code セッション内から実行していても動作します。
+
+## Phase 3: タスクとイベント管理
+
+```bash
+npm run build
+node dist/cli.js task:create "Fix login bug" -d "users cannot log in with SSO"
+node dist/cli.js task:list
+node dist/cli.js task:show <task-id>
+node dist/cli.js task:show <task-id> --events   # 時系列の完全なイベント履歴
+node dist/cli.js task:cancel <task-id> -r "duplicate of #10"
+```
+
+ステータスや優先度の変更、キャンセルはすべて `task_events` に追記専用の
+行として記録されます (SQLite trigger により UPDATE / DELETE は拒否)。
+不正なステータス遷移、たとえば `QUEUED` から `DONE` への遷移は、
+書き込み前に `InvalidTransitionError` として失敗します。
+`TaskService.resolveInstructions()` は指示の優先順位
+(`user_direct` > `task_description` > `repository_default` > `secretary`)
+を実装し、生の指示と解決結果の両方をイベントとして記録します。
+
+## Phase 4: Git worktree 管理
+
+```bash
+npm run build
+node dist/cli.js task:create "Fix login bug" --repo-path /path/to/repo
+# -> keitra/task-<id>-<slug> ブランチと
+#    <worktree_root>/<repo-name>/TASK-<id> の worktree を作成し、
+#    WORKTREE_CREATED として記録
+node dist/cli.js task:cancel <task-id> --repo-path /path/to/repo
+# -> worktree を削除し、WORKTREE_REMOVED を記録し、
+#    タスクの branch/worktree フィールドをクリア
+```
+
+`task:create` に `--no-worktree` を渡すと worktree 作成をスキップします。
+worktree 作成は冪等です。既存の worktree / branch に対して再実行しても
+何もしません。また、メイン checkout が dirty でも、別の場所に worktree を
+作成する処理はブロックされません。リポジトリ単位の設定
+(`base_branch`、`default_skills`、`path_rules`) は
+`<repo>/.keitra/repository.yaml` に置きます。
+
+## Phase 5: skill 管理と注入
+
+```bash
+npm run build
+node dist/cli.js skill:list                      # skills/**/*.md を読み、カタログを表示
+node dist/cli.js task:create "Fix login bug" --repo-path /path/to/repo
+# -> repo の .keitra/repository.yaml に default_skills があれば
+#    自動で添付し、新しい worktree の .keitra/ に書き込む
+node dist/cli.js skill:attach <task-id> <skill-name> -r "why"
+node dist/cli.js skill:detach <task-id> <skill-name> -r "why"
+```
+
+skill は YAML frontmatter 付きの Markdown ファイルです
+(`skills/common/typescript-style.md` が動作する例です)。
+`skillSelector` は、明示的なユーザー選択、リポジトリの
+`default_skills`、変更ファイルに一致する `path_rules` の順に skill を選び、
+重複は取り除きます。添付 / 解除はすべて `task_skills` に記録され
+(完全な履歴として残り、削除されません)、`SKILL_ATTACHED` /
+`SKILL_DETACHED` イベントを発行します。`skillInjector` はタスクの worktree に
+`.keitra/task.md`、`.keitra/runtime-instructions.md`、添付された skill ごとの
+ファイルを書き込みます。
+
+## Phase 6: secretary AI レイヤー
+
+```bash
+npm run build
+node dist/cli.js ask "Fix the off-by-one bug in the pagination code"
+```
+
+これは secretary (読み取り専用 ACP セッション。
+`skills/secretary/secretary.md` をプロンプトとして使用) を実行し、リクエストを
+厳密な JSON の構造化計画 (title、description、priority、skills、reasoning)
+に変換します。最初の応答が parse できない場合は 1 回だけ再試行します。
+計画はすぐに永続化されます。つまり、タスク作成、worktree + branch の準備、
+選択された skill の添付と注入、各種イベント
+(`SECRETARY_PLAN_CREATED`、`WORKTREE_CREATED`、`SKILL_ATTACHED` など) の記録を
+済ませてから、作業担当エージェントをその worktree 内で起動し、計画の
+description を最初のプロンプトとして渡します。実際のブリッジに対して
+エンドツーエンドで検証済みで、自然言語のバグ報告から正しいコード修正が生成され、
+タスク専用 worktree に commit されました。
+
+## Phase 7: 完了判定と通知
+
+作業担当エージェントのターンが終わると、
+`TaskCompletionCoordinator` が次の状態を決めます。「エージェントが入力待ちに
+なった」だけでは決して完了扱いにしません。
+
+- permission request が 1 件でも承認待ちなら `WAITING_USER` (`DONE` にはしない)
+- エージェントが repo の `forbidden_paths` に一致するファイルを変更したら `FAILED`
+- ターンの `stopReason` が `end_turn` でなければ `FAILED`
+- `.keitra/repository.yaml` の `test_command` が設定されていて終了コードが 0 でなければ `FAILED`
+- それ以外は `DONE`
+
+リポジトリの `.keitra/repository.yaml` には次のように追加します。
+
+```yaml
+test_command: "npm test"
+forbidden_paths: ["**/.env", "secrets/**"]
+```
+
+permission request (ACP `session/request_permission`) は `ApprovalService` を
+通ります。既知の安全なコマンド (`git status`、`git diff`、`git log`、`ls`、
+`cat`、`echo`、`pwd`、`grep`) は自動承認されます。それ以外はタスクを
+`WAITING_USER` に移し、macOS 通知 (`osascript`) を送って、別ターミナルから
+解決されるまでブロックします。
+
+```bash
+node dist/cli.js approval:list <task-id>
+node dist/cli.js approval:grant <approval-id>
+node dist/cli.js approval:deny <approval-id>
+```
+
+まだ daemon はありません (Phase 8)。そのため、ブロックされた `ask` プロセスは
+実行されたままである必要があります。プロセスは `approvals` テーブルをポーリングして
+判断を待ちます。`DONE` / `FAILED` になったら、secretary に完了サマリーを依頼し
+(secretary skill の「完了報告の形式」に従う)、それを message として保存し、
+`COMPLETION_SUMMARY_CREATED` を記録します。
+
+実際の ACP ブリッジでのテストから分かった 2 点は
+[docs/acp-observed-schema.md](./docs/acp-observed-schema.md) にも記録しています。
+
+- ACP の `session/set_mode("plan")` は secretary には使っていません。
+  名前だけ見ると読み取り専用に使えそうですが、Claude Code がプレーンテキストではなく
+  組み込みの「承認用に計画を提示する」ツールでターンを終えるため、
+  JSON のみという出力契約が壊れます。読み取り専用の挙動は skill の
+  prompt instruction だけで強制しています (MVP としての soft なトレードオフ)。
+- 作業担当エージェントには何らかの permission-request handler が必要です。
+  そうしないと、承認が必要な tool call (たとえば MCP tool) が
+  `ClaudeCodeAdapter` のデフォルト挙動で自動拒否され、エージェントが
+  何も言わず止まります。Phase 6 ではすべて自動承認します
+  (エージェントは隔離された worktree だけを触るため許容)。実際の approval queue は
+  Phase 7 の担当です。
+
+## Phase 8: Ink TUI
+
+```bash
+npm run build
+node dist/cli.js tui
+```
+
+レイアウトは実装計画の 5 ペイン設計に従います。
+
+```text
+┌──────────────────────┬──────────────┐
+│ 会話 / ログ          │ タスク一覧   │
+├──────────────────────┼──────────────┤
+│ タスク詳細           │ Agent一覧    │
+├──────────────────────┴──────────────┤
+│ 入力欄                              │
+└─────────────────────────────────────┘
+```
+
+キーバインド: `↑` / `↓` または `j` / `k` でタスク選択、`Tab` で
+会話 / ログペインを secretary / agent / raw-event-log 表示に切り替え、
+`i` で入力欄にフォーカス (送信は `Enter`、キャンセルは `Esc`)、
+`q` または `Ctrl+C` で終了します。
+
+TUI は ACP と直接話しません。固定 200ms 間隔の `usePolling()` で
+`KeitraCore` の repository (`taskService.list()`、`events`、
+`messageService`、`sessions`) をポーリングするだけです。また、ログや会話は
+最後の 200 行だけ保持します。これにより ACP イベントが大量に流れても UI は
+詰まりません。React の再レンダリングは、背後の SQLite 行がどれだけ速く
+増えても最大で tick ごとに 1 回です。これは計画にある
+「batch render, don't re-render raw events directly」を満たします。
+状態はすべて SQLite にあるため、TUI を再起動しても直前の状態がそのまま表示され、
+別のインメモリ TUI 状態を失うことはありません。
+
+入力欄からリクエストを送信しても、TUI 自身のプロセス内では `ask` を実行しません。
+代わりに `keitra ask ...` を detached かつ unref 済みの子プロセスとして起動し、
+すぐに戻ります。TUI を閉じてもその子プロセスは止まらず、進捗は次に DB が
+ポーリングされたとき (TUI または `task:show`) に見えるようになります。
+これは意図的なスコープ調整です。計画の Phase 8 ゴール
+「TUIを閉じても担当AIの処理が継続する（Daemon分離）」は文字通りには daemon を
+求めていますが、実際の daemon (TUI が IPC で接続する、監視付きの長寿命プロセス。
+再起動をまたいで生き、単一の `keitra` 実行とは独立して再起動可能) は
+ここに収めるには大きな作業です。detached-subprocess 方式なら、ユーザーから見える
+「TUI を閉じても進行中の作業が止まらない」という挙動を、その基盤なしに実現できます。
+ただし Phase 9 の concurrency limit をグローバルに強制するには、いずれ本物の
+daemon が必要になる可能性があります。現状では、2 つの別々の `keitra ask`
+プロセスは「今何体のエージェントが走っているか」を共有していません。
+
+## Phase 9: 並行実行制御、Codex、セキュリティ
+
+### 並行実行制御
+
+```yaml
+# ~/.keitra/config.yaml
+max_running_agents: 3
+max_strong_models: 1
+max_tasks_per_repository: 2
+```
+
+この部分では、実は daemon は不要でした。SQLite の `agent_sessions` がすべての
+`keitra` プロセスで共有される単一の状態なので、`ConcurrencyGate` は
+`status IN ('starting','running')` の行を数えるだけで、並行 CLI 実行間でも
+正しく上限を強制できます。`keitra ask` は worktree / skill の準備が終わった直後
+(`PREPARING`) に gate を確認します。容量がなければ、エージェントを起動せず、
+タスクは `PREPARING` のまま残ります
+(`TASK_QUEUED_FOR_CAPACITY` として記録)。`keitra queue:process` を実行すると、
+キューに入ったタスクを優先度順に走査し、上限内に収まるものを再開します。
+これは、daemon が自動再開するという計画上の挙動の代替です。Phase 8 時点では
+バックグラウンド scheduler がまだないため、手動コマンドで代用しています。
+
+MVP 注記: Keitra は常に 1 つの固定モデルを使います。Phase 6 の
+「モデル自動選択なし」というスコープ調整のため、cheap / strong の区別はまだありません。
+実行中のすべてのエージェントが `max_running_agents` と `max_strong_models` の
+両方にカウントされます。
+
+### Codex 対応
+
+```bash
+node dist/cli.js ask "..." --agent codex
+```
+
+**`codex-acp` パッケージは存在しません** (npm で 404 を確認)。
+`codex app-server --stdio` は Codex 独自の JSON-RPC protocol であり、ACP では
+ありません。method 名 (`session/new` / `session/prompt` ではなく
+`thread/start` / `turn/start`)、approval-request の形、そして特に重要な
+turn 完了モデルが異なります。`turn/start` の応答は ack に過ぎず、実際の結果は
+あとで `turn.id` に紐づく `turn/completed` 通知として届きます。
+`codexAdapter.ts` はこれらをすべて、`ClaudeCodeAdapter` と同じ
+`AgentAdapter` interface に変換します。そのため `Secretary` / `SecretaryFlow` /
+`ApprovalService` は Codex に対しても変更なしで動きます。protocol 調査の詳細と
+検証済み request / response transcript は
+[docs/codex-observed-schema.md](./docs/codex-observed-schema.md) にあります。
+実際の `codex` binary に対して initialize → thread/start → turn/start →
+streamed response → turn/completed の一連の round trip は live で検証済みです。
+ただし full `ask` flow の end-to-end 実行はまだです。この開発環境では実際の
+Claude Code secretary 実行に、Keitra とは無関係な onboarding hook の影響で
+数分かかります。Codex integration 自体は unit test で詳細にカバーしています。
+
+### セキュリティ
+
+- **Secret masking**: `ClaudeCodeAdapter` の JSON Lines transcript は
+  `maskSecrets()` を通ってから書き込まれます。API key (Anthropic、OpenAI、
+  GitHub)、AWS access key ID、bearer token、`key=value` 形式の secret は
+  redaction されます。
+- **Command denylist**: `ApprovalService` は Bash 形式の permission request を
+  すべて hard denylist (`rm -rf /`、fork bomb、生ディスク書き込み、
+  `curl | sh` 型の remote code execution) に照合します。これは auto-approve
+  allowlist や人間への確認より前に行われ、一致したものは即座に拒否されます。
+  `WAITING_USER` で止まることもなく、承認可能な項目にもなりません。
+  これは `approvalPolicy` の allowlist とは別レイヤーです。allowlist は
+  「人に確認するか」を決め、denylist は「誰が approve しても許可しないもの」を
+  決めます。
+- **Path confinement**: `ensureWithinRoot()` は計算されたすべての worktree path に
+  適用される強い境界チェックです。path 文字列の作られ方に関係なく、タスクが
+  設定済みの `worktree_root` の外で動くことを防ぎます。

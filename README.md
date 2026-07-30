@@ -1,5 +1,7 @@
 # Keitra
 
+[日本語版 README](./README.ja.md)
+
 Terminal-based manager for AI coding agents (Claude Code, Codex CLI) via the
 Agent Client Protocol (ACP). See [IMPLEMENTATION_PLAN.md](./IMPLEMENTATION_PLAN.md)
 for the phased implementation plan; the "Phase N" sections further down go
