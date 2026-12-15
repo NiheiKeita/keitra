@@ -3,7 +3,7 @@ import React from "react";
 import { Command } from "commander";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { KeitraCore } from "./core/keitraCore.js";
+import { KeitraCore, resolvePaths } from "./core/keitraCore.js";
 import { runDoctor } from "./core/doctor.js";
 import { ClaudeCodeAdapter } from "./core/agent/adapters/claudeCodeAdapter.js";
 import { CodexAdapter } from "./core/agent/adapters/codexAdapter.js";
@@ -20,33 +20,13 @@ import {
 } from "./core/container/containerRuntime.js";
 import { selectAuthEnv } from "./core/container/containerEnv.js";
 import { agentCommandInContainer } from "./core/container/containerAgent.js";
-import type { ContainerModeDeps } from "./core/secretary/secretaryFlow.js";
-import { resolveReviewers } from "./core/review/reviewerRegistry.js";
 import { branchFromIncoming, hasIncomingResult, incomingDiff } from "./core/container/incomingResult.js";
-
-/** Working agents for `runtime: container` repositories run via `docker exec` in the task container. */
-function containerModeFor(core: KeitraCore, agent: "claude-code" | "codex" = "claude-code"): ContainerModeDeps {
-  return {
-    coordinator: core.taskContainers,
-    verifier: core.containerVerifier,
-    reviewService: core.reviewService,
-    resolveReviewers: (names) =>
-      resolveReviewers(names, core.config, {
-        "claude-code": () => new ClaudeCodeAdapter({ logsDir: core.paths.logsDir }),
-        codex: () => new CodexAdapter(),
-      }),
-    workerAdapterFactory: (containerName: string) => {
-      const { command, args } = agentCommandInContainer(
-        agent,
-        containerName,
-        selectAuthEnv(core.config.container.auth_env),
-      );
-      return agent === "codex"
-        ? new CodexAdapter({ command, args })
-        : new ClaudeCodeAdapter({ logsDir: core.paths.logsDir, command, args });
-    },
-  };
-}
+import { buildSecretaryFlow, containerModeFor, runSavedTask } from "./runtime/flowFactory.js";
+import { spawn } from "node:child_process";
+import { selfCommand } from "./runtime/selfCommand.js";
+import { closeSync, mkdirSync, openSync } from "node:fs";
+import { Keitrad, DaemonAlreadyRunningError } from "./daemon/keitrad.js";
+import { daemonPaths, readDaemonPid, sendDaemonRequest } from "./daemon/daemonClient.js";
 
 // `src/cli.ts` and its compiled `dist/cli.js` are both direct children of the
 // package root, so `<here>/../skills` resolves to `<root>/skills` either way.
@@ -275,79 +255,20 @@ program
       },
     ) => {
       const core = KeitraCore.open(opts.dataDir, opts.skillsDir);
-      const task = core.taskService.get(id);
-      const request =
-        opts.request ??
-        core.messageService.history(id).find((message) => message.role === "user")?.content ??
-        task.description ??
-        task.title;
-      const secretarySkillPath = join(opts.skillsDir, "secretary", "secretary.md");
-      const notifier = new MacNotifier();
-      const approvalService = new ApprovalService(
-        core.approvals,
-        core.events,
-        core.taskService,
-        notifier,
-      );
-      const workerAdapterFactory = (): ClaudeCodeAdapter | CodexAdapter =>
-        opts.agent === "codex"
-          ? new CodexAdapter()
-          : new ClaudeCodeAdapter({ logsDir: core.paths.logsDir });
-      const completionCoordinator = new TaskCompletionCoordinator(
-        core.taskService,
-        core.messageService,
-        core.events,
-        core.approvals,
-        core.commands,
-        notifier,
-        () => new ClaudeCodeAdapter({ logsDir: core.paths.logsDir }),
-        secretarySkillPath,
-      );
-      completionCoordinator.setOutbound(core.outbound);
-      const flow = new SecretaryFlow(
-        core.taskService,
-        core.taskWorktrees,
-        core.messageService,
-        core.events,
-        core.sessions,
-        () => new ClaudeCodeAdapter({ logsDir: core.paths.logsDir }),
-        workerAdapterFactory,
-        secretarySkillPath,
-        approvalService,
-        completionCoordinator,
-        core.concurrencyGate,
-        containerModeFor(core, opts.agent === "codex" ? "codex" : "claude-code"),
-      );
-
+      const flow = buildSecretaryFlow(core, {
+        skillsDir: opts.skillsDir,
+        agent: opts.agent === "codex" ? "codex" : "claude-code",
+      });
       try {
-        const result = await flow.runSavedTaskDirect(id, request, {
+        const result = await runSavedTask(core, flow, id, {
+          request: opts.request,
           repoPath: opts.repoPath,
-          repositoryId: task.repositoryId,
-          onAgentText: (chunk) => process.stdout.write(chunk),
           reviewers: opts.reviewer,
+          onAgentText: (chunk) => process.stdout.write(chunk),
         });
-        if ("queued" in result) {
-          console.log(`\n\nTask: ${id} queued (${result.reason})`);
-        } else {
-          console.log(`\n\nTask: ${result.task.id} (${result.task.status})`);
-        }
-      } catch (err) {
-        try {
-          const current = core.taskService.get(id);
-          if (current.status === "QUEUED") {
-            core.taskService.transition(id, "ANALYZING", {
-              actor: "system",
-              reason: "saved task run failed before planning completed",
-            });
-          }
-          core.taskService.transition(id, "FAILED", {
-            actor: "system",
-            reason: err instanceof Error ? err.message : String(err),
-          });
-        } catch {
-          // Keep the original failure visible if the task could not transition.
-        }
-        throw err;
+        console.log(
+          result.queuedReason ? `\n\nTask: ${id} queued (${result.queuedReason})` : `\n\nTask: ${id} (${result.status})`,
+        );
       } finally {
         core.close();
       }
@@ -721,6 +642,120 @@ program
     core.close();
   });
 
+const daemon = program.command("daemon").description("Run keitrad, the background process that keeps tasks moving");
+
+daemon
+  .command("start")
+  .description("Start keitrad in the background (or in this terminal with --foreground)")
+  .option("--foreground", "run in this terminal instead of detaching")
+  .option("--data-dir <path>", "override the data directory (default: ~/.keitra)")
+  .option("--skills-dir <path>", "override the skills directory", DEFAULT_SKILLS_DIR)
+  .action(async (opts: { foreground?: boolean; dataDir?: string; skillsDir: string }) => {
+    const core = KeitraCore.open(opts.dataDir, opts.skillsDir);
+    const paths = daemonPaths(core.paths.dataDir);
+    const existing = readDaemonPid(paths);
+    if (existing) {
+      console.log(`keitrad is already running (pid ${existing}).`);
+      core.close();
+      return;
+    }
+
+    if (!opts.foreground) {
+      core.close();
+      mkdirSync(dirname(paths.logPath), { recursive: true });
+      const logFd = openSync(paths.logPath, "a");
+      const daemonArgs = ["daemon", "start", "--foreground", "--skills-dir", opts.skillsDir];
+      if (opts.dataDir) daemonArgs.push("--data-dir", opts.dataDir);
+      const { command, args } = selfCommand(daemonArgs);
+      try {
+        const child = spawn(command, args, {
+          detached: true,
+          stdio: ["ignore", logFd, logFd],
+        });
+        child.unref();
+      } finally {
+        closeSync(logFd);
+      }
+      for (let i = 0; i < 50; i++) {
+        const reply = await sendDaemonRequest(paths, { type: "ping" }, 500);
+        if (reply?.ok) {
+          console.log(`keitrad started (pid ${reply.pid}). Log: ${paths.logPath}`);
+          return;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      console.error(`keitrad did not answer; see ${paths.logPath}`);
+      process.exitCode = 1;
+      return;
+    }
+
+    const flowFor = (agent: "claude-code" | "codex") => buildSecretaryFlow(core, { skillsDir: opts.skillsDir, agent });
+    const keitrad = new Keitrad(
+      core,
+      paths,
+      {
+        run: (taskId, runOpts) => runSavedTask(core, flowFor(core.taskService.get(taskId).agent), taskId, runOpts),
+        resume: (taskId, repoPath) => flowFor(core.taskService.get(taskId).agent).resumeQueuedTask(taskId, { repoPath }),
+      },
+      // In the background, stdout is already the log file.
+      { log: (line) => console.log(line) },
+    );
+    try {
+      const report = await keitrad.start();
+      if (report.leftQueued.length) console.log(`${report.leftQueued.length} task(s) waiting for capacity`);
+    } catch (err) {
+      core.close();
+      if (err instanceof DaemonAlreadyRunningError) {
+        console.log(err.message);
+        return;
+      }
+      throw err;
+    }
+    const shutdown = (): void => {
+      void keitrad
+        .stop()
+        .then(() => keitrad.idle())
+        .finally(() => {
+          core.close();
+          process.exit(0);
+        });
+    };
+    process.on("SIGTERM", shutdown);
+    process.on("SIGINT", shutdown);
+  });
+
+daemon
+  .command("stop")
+  .description("Stop keitrad (running tasks are settled the next time it starts)")
+  .option("--data-dir <path>", "override the data directory (default: ~/.keitra)")
+  .action(async (opts: { dataDir?: string }) => {
+    const paths = daemonPaths(resolvePaths(opts.dataDir).dataDir);
+    const pid = readDaemonPid(paths);
+    if (!pid) {
+      console.log("keitrad is not running.");
+      return;
+    }
+    const reply = await sendDaemonRequest(paths, { type: "shutdown" });
+    if (!reply?.ok) process.kill(pid, "SIGTERM");
+    console.log(`Stopping keitrad (pid ${pid}).`);
+  });
+
+daemon
+  .command("status")
+  .description("Show whether keitrad is running and what it is doing")
+  .option("--data-dir <path>", "override the data directory (default: ~/.keitra)")
+  .action(async (opts: { dataDir?: string }) => {
+    const paths = daemonPaths(resolvePaths(opts.dataDir).dataDir);
+    const reply = await sendDaemonRequest(paths, { type: "status" });
+    if (!reply?.ok) {
+      console.log("keitrad is not running.");
+      return;
+    }
+    console.log(`keitrad is running (pid ${reply.pid}).`);
+    console.log(`running: ${reply.running?.length ? reply.running.join(", ") : "(nothing)"}`);
+    console.log(`waiting for capacity: ${reply.queued ?? 0}`);
+  });
+
 const ENTER_ALT_SCREEN = "\x1B[?1049h\x1B[2J\x1B[H";
 const EXIT_ALT_SCREEN = "\x1B[?1000l\x1B[?1006l\x1B[?25h\x1B[2J\x1B[H\x1B[?1049l";
 
@@ -777,39 +812,7 @@ program
   .option("--skills-dir <path>", "override the skills directory", DEFAULT_SKILLS_DIR)
   .action(async (opts: { repoPath: string; dataDir?: string; skillsDir: string }) => {
     const core = KeitraCore.open(opts.dataDir, opts.skillsDir);
-    const secretarySkillPath = join(opts.skillsDir, "secretary", "secretary.md");
-    const notifier = new MacNotifier();
-    const approvalService = new ApprovalService(
-      core.approvals,
-      core.events,
-      core.taskService,
-      notifier,
-    );
-    const completionCoordinator = new TaskCompletionCoordinator(
-      core.taskService,
-      core.messageService,
-      core.events,
-      core.approvals,
-      core.commands,
-      notifier,
-      () => new ClaudeCodeAdapter({ logsDir: core.paths.logsDir }),
-      secretarySkillPath,
-    );
-    completionCoordinator.setOutbound(core.outbound);
-    const flow = new SecretaryFlow(
-      core.taskService,
-      core.taskWorktrees,
-      core.messageService,
-      core.events,
-      core.sessions,
-      () => new ClaudeCodeAdapter({ logsDir: core.paths.logsDir }),
-      () => new ClaudeCodeAdapter({ logsDir: core.paths.logsDir }),
-      secretarySkillPath,
-      approvalService,
-      completionCoordinator,
-      core.concurrencyGate,
-      containerModeFor(core),
-    );
+    const flow = buildSecretaryFlow(core, { skillsDir: opts.skillsDir });
 
     const queued = core.taskService
       .list()

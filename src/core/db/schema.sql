@@ -14,6 +14,9 @@ CREATE TABLE IF NOT EXISTS tasks (
   description TEXT NOT NULL DEFAULT '',
   status TEXT NOT NULL DEFAULT 'QUEUED',
   waiting_kind TEXT,
+  -- The process that last moved the task; keitrad uses it to find tasks
+  -- whose runner died mid-way.
+  owner_pid INTEGER,
   priority TEXT NOT NULL DEFAULT 'normal',
   agent TEXT NOT NULL DEFAULT 'claude-code',
   branch_name TEXT,

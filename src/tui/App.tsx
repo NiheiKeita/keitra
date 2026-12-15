@@ -1,9 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Box, Text, useApp, useInput, useStdin, useStdout } from "ink";
 import { spawn } from "node:child_process";
-import { closeSync, existsSync, mkdirSync, openSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { closeSync, mkdirSync, openSync } from "node:fs";
+import { join } from "node:path";
+import { selfCommand } from "../runtime/selfCommand.js";
+import { failTask } from "../runtime/flowFactory.js";
+import { daemonPaths, daemonRunning, sendDaemonRequest } from "../daemon/daemonClient.js";
 import type { KeitraCore } from "../core/keitraCore.js";
 import { usePolling } from "./hooks/usePolling.js";
 import { TaskListPane } from "./components/TaskListPane.js";
@@ -38,7 +40,6 @@ const INPUT_PANE_ROWS = 3;
 const ESC = String.fromCharCode(27);
 const SGR_MOUSE_PATTERN = new RegExp(`(?:${ESC})?\\[<(\\d+);(\\d+);(\\d+)([mM])`);
 const STRIPPED_SGR_MOUSE_PATTERN = /^\[<\d+;\d+;\d+[mM]$/;
-const PACKAGE_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
 type MouseAction = "left" | "wheel-up" | "wheel-down";
 
@@ -62,11 +63,7 @@ function spawnTaskRunInBackground(
   taskId: string,
   request: string,
 ): void {
-  const scriptPath = process.argv[1] ?? "";
-  const tsxBin = join(PACKAGE_ROOT, "node_modules", ".bin", "tsx");
-  const command = scriptPath.endsWith(".ts") && existsSync(tsxBin) ? tsxBin : process.execPath;
-  const args = [
-    scriptPath,
+  const { command, args } = selfCommand([
     "task:run",
     taskId,
     "--request",
@@ -75,7 +72,7 @@ function spawnTaskRunInBackground(
     repoPath,
     "--data-dir",
     dataDir,
-  ];
+  ]);
   mkdirSync(logsDir, { recursive: true });
   const logFd = openSync(join(logsDir, `task-run-${taskId}.log`), "a");
   try {
@@ -84,6 +81,37 @@ function spawnTaskRunInBackground(
   } finally {
     closeSync(logFd);
   }
+}
+
+/**
+ * Hands the run to keitrad when it is running, so it survives the TUI and is
+ * settled if it dies; otherwise falls back to a detached `task:run`.
+ */
+function startTaskRun(
+  core: KeitraCore,
+  repoPath: string,
+  taskId: string,
+  request: string,
+  onStatus: (message: string) => void,
+  onFailure: (err: unknown) => void,
+): void {
+  const fallback = (): void => {
+    try {
+      spawnTaskRunInBackground(repoPath, core.paths.dataDir, core.paths.logsDir, taskId, request);
+    } catch (err) {
+      onFailure(err);
+    }
+  };
+  const paths = daemonPaths(core.paths.dataDir);
+  if (!daemonRunning(paths)) {
+    fallback();
+    return;
+  }
+  void sendDaemonRequest(paths, { type: "run_task", taskId, request, repoPath }).then((reply) => {
+    if (reply?.ok) onStatus(`keitrad is running task ${taskId}`);
+    else if (reply && !reply.ok) onStatus(reply.error);
+    else fallback();
+  });
 }
 
 function titleFromRequest(request: string): string {
@@ -226,6 +254,14 @@ export function App({ core, repoPath }: AppProps): React.JSX.Element {
         return;
       }
       setStatusMessage("承認しました。pushとPR作成を実行しています");
+      const paths = daemonPaths(core.paths.dataDir);
+      if (daemonRunning(paths)) {
+        // keitrad runs it, so closing the TUI doesn't cut a push half-way.
+        void sendDaemonRequest(paths, { type: "execute_outbound", id: action.id }).then((reply) => {
+          if (!reply?.ok) setStatusMessage(reply ? reply.error : "keitradに渡せませんでした。もう一度 a を押してください");
+        });
+        return;
+      }
       void core.outbound
         .execute(action.id)
         .then((result) =>
@@ -348,28 +384,19 @@ export function App({ core, repoPath }: AppProps): React.JSX.Element {
           setSelectedTaskId(task.id);
           setIsComposingNewTask(false);
           setConversationTabIndex(0);
-          try {
-            spawnTaskRunInBackground(
-              repoPath,
-              core.paths.dataDir,
-              core.paths.logsDir,
-              task.id,
-              requestWithHistory(messages, request),
-            );
-            setStatusMessage(`${shouldContinueTask ? "Continued" : "Saved"} task ${task.id}`);
-          } catch (err) {
-            if (task.status === "QUEUED") {
-              core.taskService.transition(task.id, "ANALYZING", {
-                actor: "system",
-                reason: "background task runner failed to launch",
-              });
-            }
-            core.taskService.transition(task.id, "FAILED", {
-              actor: "system",
-              reason: err instanceof Error ? err.message : String(err),
-            });
-            setStatusMessage(`Failed to launch task ${task.id}`);
-          }
+          const label = `${shouldContinueTask ? "Continued" : "Saved"} task ${task.id}`;
+          setStatusMessage(label);
+          startTaskRun(
+            core,
+            repoPath,
+            task.id,
+            requestWithHistory(messages, request),
+            (message) => setStatusMessage(`${label} · ${message}`),
+            (err) => {
+              failTask(core, task.id, err instanceof Error ? err.message : String(err));
+              setStatusMessage(`Failed to launch task ${task.id}`);
+            },
+          );
         }
         setInputValue("");
         return;
@@ -465,22 +492,19 @@ export function App({ core, repoPath }: AppProps): React.JSX.Element {
           reason: "manually restarted from TUI",
         });
       }
-      try {
-        spawnTaskRunInBackground(
-          repoPath,
-          core.paths.dataDir,
-          core.paths.logsDir,
-          activeTask.id,
-          request,
-        );
-        setStatusMessage(`Launched task ${activeTask.id} in background`);
-      } catch (err) {
-        core.taskService.transition(activeTask.id, "FAILED", {
-          actor: "system",
-          reason: err instanceof Error ? err.message : String(err),
-        });
-        setStatusMessage(`Failed to launch task ${activeTask.id}`);
-      }
+      const taskId = activeTask.id;
+      setStatusMessage(`Launched task ${taskId} in background`);
+      startTaskRun(
+        core,
+        repoPath,
+        taskId,
+        request,
+        (message) => setStatusMessage(message),
+        (err) => {
+          failTask(core, taskId, err instanceof Error ? err.message : String(err));
+          setStatusMessage(`Failed to launch task ${taskId}`);
+        },
+      );
       setFocus("tasks");
       return;
     }

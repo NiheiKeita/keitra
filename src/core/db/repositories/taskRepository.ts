@@ -97,12 +97,25 @@ export class TaskRepository {
   updateStatus(id: string, status: TaskStatus, waitingKind: WaitingKind | null = null): Task {
     this.db
       .prepare(
-        `UPDATE tasks SET status = @status, waiting_kind = @waitingKind,
+        `UPDATE tasks SET status = @status, waiting_kind = @waitingKind, owner_pid = @ownerPid,
          updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
          WHERE id = @id`,
       )
-      .run({ id, status, waitingKind: status === "WAITING_USER" ? (waitingKind ?? "input") : null });
+      .run({
+        id,
+        status,
+        waitingKind: status === "WAITING_USER" ? (waitingKind ?? "input") : null,
+        ownerPid: process.pid,
+      });
     return this.getById(id);
+  }
+
+  /** The pid of the process that last changed the task's status (null before keitrad existed). */
+  ownerPidOf(id: string): number | null {
+    const row = this.db.prepare(`SELECT owner_pid FROM tasks WHERE id = ?`).get(id) as
+      | { owner_pid: number | null }
+      | undefined;
+    return row?.owner_pid ?? null;
   }
 
   updatePriority(id: string, priority: Task["priority"]): Task {
