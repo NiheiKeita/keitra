@@ -125,6 +125,7 @@ describe("outbound push/PR", () => {
     const pr = runner.calls.find((c) => c.command === "gh" && c.args[0] === "pr");
     expect(pr?.args).toEqual(expect.arrayContaining(["--base", "main", "--head", "keitra/fix-login", "--draft"]));
     expect(outbound.get(action.id).status).toBe("executed");
+    expect(outbound.get(action.id).decidedBy).toBe("user");
     expect(outbound.get(action.id).result).toEqual({ url: "https://github.com/acme/app/pull/7" });
     expect(taskService.get(task.id).status).toBe("DONE");
     await expect(outbound.execute(action.id)).rejects.toThrow();
