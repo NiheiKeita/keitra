@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { homedir } from "node:os";
-import { openDatabase, type KeitraDatabase } from "./db/connection.js";
+import { createDataVersionReader, openDatabase, type KeitraDatabase } from "./db/connection.js";
 import { loadConfig, writeDefaultConfig, type KeitraConfig } from "./config/configLoader.js";
 import { TaskRepository } from "./db/repositories/taskRepository.js";
 import { EventRepository } from "./db/repositories/eventRepository.js";
@@ -49,6 +49,8 @@ export class KeitraCore {
   readonly taskWorktrees: TaskWorktreeCoordinator;
   readonly skillService: SkillService;
   readonly concurrencyGate: ConcurrencyGate;
+  /** Changes whenever the DB may have changed; see createDataVersionReader. */
+  readonly dataVersion: () => string;
 
   private constructor(
     paths: KeitraPaths,
@@ -59,6 +61,7 @@ export class KeitraCore {
     this.paths = paths;
     this.config = config;
     this.db = db;
+    this.dataVersion = createDataVersionReader(db);
     this.tasks = new TaskRepository(db);
     this.events = new EventRepository(db);
     this.messages = new MessageRepository(db);

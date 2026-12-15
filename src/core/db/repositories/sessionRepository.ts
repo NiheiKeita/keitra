@@ -25,7 +25,14 @@ function toAgentSession(row: AgentSessionRow): AgentSession {
 }
 
 export class SessionRepository {
-  constructor(private readonly db: KeitraDatabase) {}
+  // Prepared once: listByTaskId runs on every TUI poll tick.
+  private readonly listByTaskIdStmt;
+
+  constructor(private readonly db: KeitraDatabase) {
+    this.listByTaskIdStmt = db.prepare(
+      `SELECT * FROM agent_sessions WHERE task_id = ? ORDER BY started_at ASC`,
+    );
+  }
 
   create(input: NewAgentSession): AgentSession {
     const id = randomUUID();
@@ -56,9 +63,7 @@ export class SessionRepository {
   }
 
   listByTaskId(taskId: string): AgentSession[] {
-    const rows = this.db
-      .prepare(`SELECT * FROM agent_sessions WHERE task_id = ? ORDER BY started_at ASC`)
-      .all(taskId) as AgentSessionRow[];
+    const rows = this.listByTaskIdStmt.all(taskId) as AgentSessionRow[];
     return rows.map(toAgentSession);
   }
 

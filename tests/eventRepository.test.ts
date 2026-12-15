@@ -18,6 +18,14 @@ describe("EventRepository", () => {
     events = new EventRepository(db);
   });
 
+  it("lists only the newest events, oldest first", () => {
+    for (let i = 0; i < 5; i++) {
+      events.append({ event: "TASK_STATUS_CHANGED", taskId, actor: `actor-${i}` });
+    }
+    const recent = events.listRecentByTaskId(taskId, 3);
+    expect(recent.map((e) => e.actor)).toEqual(["actor-2", "actor-3", "actor-4"]);
+  });
+
   it("appends and lists events in order", () => {
     events.append({ event: "TASK_CREATED", taskId, actor: "system" });
     events.append({

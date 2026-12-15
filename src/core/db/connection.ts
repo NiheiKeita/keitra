@@ -25,4 +25,20 @@ function ensureMigrations(db: KeitraDatabase): void {
   if (!taskColumns.some((column) => column.name === "archived_at")) {
     db.exec(`ALTER TABLE tasks ADD COLUMN archived_at TEXT`);
   }
+  // Lives here rather than in schema.sql because databases created before
+  // `archived_at` existed only get that column from the ALTER above.
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_tasks_active ON tasks(archived_at, created_at)`);
+}
+
+/**
+ * A cheap token that changes whenever the database contents may have
+ * changed: `PRAGMA data_version` moves when *another* connection (e.g. a
+ * background `keitra task:run` process) commits, and `total_changes()` moves
+ * when this connection writes. Pollers compare it between ticks to skip
+ * re-querying (and re-rendering) when nothing happened.
+ */
+export function createDataVersionReader(db: KeitraDatabase): () => string {
+  const dataVersion = db.prepare(`PRAGMA data_version`).pluck();
+  const totalChanges = db.prepare(`SELECT total_changes()`).pluck();
+  return () => `${String(dataVersion.get())}:${String(totalChanges.get())}`;
 }

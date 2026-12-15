@@ -22,7 +22,12 @@ function toMessage(row: MessageRow): Message {
 }
 
 export class MessageRepository {
-  constructor(private readonly db: KeitraDatabase) {}
+  // Prepared once: listByTaskId runs on every TUI poll tick.
+  private readonly listByTaskIdStmt;
+
+  constructor(private readonly db: KeitraDatabase) {
+    this.listByTaskIdStmt = db.prepare(`SELECT * FROM messages WHERE task_id = ? ORDER BY id ASC`);
+  }
 
   append(message: NewMessage): Message {
     const result = this.db
@@ -42,10 +47,13 @@ export class MessageRepository {
     return toMessage(row);
   }
 
+  /** Replace a message's content (used to stream an agent reply as it arrives). */
+  updateContent(id: number, content: string): void {
+    this.db.prepare(`UPDATE messages SET content = @content WHERE id = @id`).run({ id, content });
+  }
+
   listByTaskId(taskId: string): Message[] {
-    const rows = this.db
-      .prepare(`SELECT * FROM messages WHERE task_id = ? ORDER BY id ASC`)
-      .all(taskId) as MessageRow[];
+    const rows = this.listByTaskIdStmt.all(taskId) as MessageRow[];
     return rows.map(toMessage);
   }
 }
