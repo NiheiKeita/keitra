@@ -64,13 +64,17 @@ export class SecretaryChat {
   ) {}
 
   /** Records the user's message and queues the secretary's turn. Returns the user message's id. */
-  send(content: string): { messageId: number; reply: Promise<string> } {
+  send(content: string, opts: { repoPath?: string } = {}): { messageId: number; reply: Promise<string> } {
     const message = this.core.secretaryMessages.append({ role: "user", content });
-    return { messageId: message.id, reply: this.enqueue(content) };
+    const repo = opts.repoPath
+      ? this.core.repositories.list().find((r) => r.path === opts.repoPath)
+      : undefined;
+    const prompt = repo ? `${content}\n\n（ユーザーはリポジトリ「${repo.name}」で話しかけています）` : content;
+    return { messageId: message.id, reply: this.enqueue(prompt) };
   }
 
   /** Tells the secretary that a task changed, so it can report if worth it. */
-  notify(content: string, taskId: string): Promise<string> {
+  notify(content: string, taskId?: string): Promise<string> {
     this.core.secretaryMessages.append({ role: "system", content, taskId });
     return this.enqueue(`${NOTICE_PREFIX} ${content}`, { quietIfNothing: true });
   }

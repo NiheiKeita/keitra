@@ -22,16 +22,19 @@ import { selectAuthEnv } from "./core/container/containerEnv.js";
 import { agentCommandInContainer } from "./core/container/containerAgent.js";
 import { branchFromIncoming, hasIncomingResult, incomingDiff } from "./core/container/incomingResult.js";
 import { buildSecretaryFlow, containerModeFor, runSavedTask } from "./runtime/flowFactory.js";
-import { spawn } from "node:child_process";
 import { selfCommand } from "./runtime/selfCommand.js";
-import { closeSync, mkdirSync, openSync } from "node:fs";
 import { Keitrad, DaemonAlreadyRunningError } from "./daemon/keitrad.js";
 import { daemonPaths, readDaemonPid, sendDaemonRequest } from "./daemon/daemonClient.js";
 import { secretaryTools } from "./core/secretary/secretaryTools.js";
 import { McpToolServer } from "./core/secretary/mcpServer.js";
 import { SecretaryChat } from "./core/secretary/secretaryChat.js";
+import { CalendarReminder, CalendarService } from "./core/calendar/calendarService.js";
+import { dateTimeLabel } from "./core/calendar/timeZone.js";
+import { desktopNotifier } from "./core/notify/desktopNotifier.js";
+import { chatUnavailableReason, registerRepo, sendToSecretary } from "./runtime/chatSession.js";
 import { launchTaskRun } from "./runtime/taskLauncher.js";
 import { dockerAvailable, writeRepositoryConfig } from "./runtime/repoInit.js";
+import { ensureDaemon } from "./runtime/daemonControl.js";
 
 // `src/cli.ts` and its compiled `dist/cli.js` are both direct children of the
 // package root, so `<here>/../skills` resolves to `<root>/skills` either way.
@@ -689,35 +692,23 @@ daemon
 
     if (!opts.foreground) {
       core.close();
-      mkdirSync(dirname(paths.logPath), { recursive: true });
-      const logFd = openSync(paths.logPath, "a");
-      const daemonArgs = ["daemon", "start", "--foreground", "--skills-dir", opts.skillsDir];
-      if (!opts.chat) daemonArgs.push("--no-chat");
-      if (opts.dataDir) daemonArgs.push("--data-dir", opts.dataDir);
-      const { command, args } = selfCommand(daemonArgs);
-      try {
-        const child = spawn(command, args, {
-          detached: true,
-          stdio: ["ignore", logFd, logFd],
-        });
-        child.unref();
-      } finally {
-        closeSync(logFd);
+      const result = await ensureDaemon({
+        dataDir: core.paths.dataDir,
+        skillsDir: opts.skillsDir,
+        chat: opts.chat,
+        explicitDataDir: opts.dataDir,
+      });
+      if (result.ok) {
+        console.log(`keitrad started (pid ${result.pid}). Log: ${result.logPath}`);
+      } else {
+        console.error(`keitrad did not answer; see ${result.logPath}`);
+        process.exitCode = 1;
       }
-      for (let i = 0; i < 50; i++) {
-        const reply = await sendDaemonRequest(paths, { type: "ping" }, 500);
-        if (reply?.ok) {
-          console.log(`keitrad started (pid ${reply.pid}). Log: ${paths.logPath}`);
-          return;
-        }
-        await new Promise((resolve) => setTimeout(resolve, 100));
-      }
-      console.error(`keitrad did not answer; see ${paths.logPath}`);
-      process.exitCode = 1;
       return;
     }
 
     const flowFor = (agent: "claude-code" | "codex") => buildSecretaryFlow(core, { skillsDir: opts.skillsDir, agent });
+    const calendar = CalendarService.fromConfig(core.config.calendar);
     const mcpCommand = selfCommand(["mcp:secretary", "--data-dir", core.paths.dataDir]);
     const chat = opts.chat
       ? new SecretaryChat(core, {
@@ -736,7 +727,14 @@ daemon
         resume: (taskId, repoPath) => flowFor(core.taskService.get(taskId).agent).resumeQueuedTask(taskId, { repoPath }),
       },
       // In the background, stdout is already the log file.
-      { log: (line) => console.log(line), chat },
+      {
+        log: (line) => console.log(line),
+        chat,
+        notifier: desktopNotifier(core.config.desktop_notifications),
+        reminders: calendar.configured
+          ? new CalendarReminder(calendar, core.config.calendar.remind_minutes_before)
+          : undefined,
+      },
     );
     try {
       const report = await keitrad.start();
@@ -846,9 +844,11 @@ program
   .option("--data-dir <path>", "override the data directory (default: ~/.keitra)")
   .action(async (opts: { dataDir?: string }) => {
     const core = KeitraCore.open(opts.dataDir);
-    const tools = secretaryTools(core, {
-      run: (taskId, request, repoPath) => launchTaskRun(core, repoPath, taskId, request),
-    });
+    const tools = secretaryTools(
+      core,
+      { run: (taskId, request, repoPath) => launchTaskRun(core, repoPath, taskId, request) },
+      CalendarService.fromConfig(core.config.calendar),
+    );
     try {
       await new McpToolServer(tools, { name: "keitra", version: program.version() ?? "0.0.0" }).serve(
         process.stdin,
@@ -897,6 +897,79 @@ async function launchTui(opts: { dataDir?: string; repoPath: string }): Promise<
     core.close();
   }
 }
+
+program
+  .command("calendar:check")
+  .description("Read the calendars in ~/.keitra/config.yaml and list what's coming up, to check the setup")
+  .option("--hours <n>", "how far ahead to look", "24")
+  .option("--data-dir <path>", "override the data directory (default: ~/.keitra)")
+  .action(async (opts: { hours: string; dataDir?: string }) => {
+    const core = KeitraCore.open(opts.dataDir);
+    try {
+      const calendar = CalendarService.fromConfig(core.config.calendar);
+      if (!calendar.configured) {
+        console.log(`No calendar set up. Add one under calendar.sources in ${core.paths.configPath} (see README).`);
+        return;
+      }
+      const now = new Date();
+      const { events, errors } = await calendar.upcoming(now, new Date(now.getTime() + Number(opts.hours) * 3_600_000));
+      for (const e of errors) console.error(`${e.source}: ${e.message}`);
+      if (events.length === 0) console.log(`No events in the next ${opts.hours} hours (${calendar.timeZone}).`);
+      for (const e of events) {
+        const when = e.allDay ? `${dateTimeLabel(e.start, calendar.timeZone).split(" ")[0]} (all day)` : dateTimeLabel(e.start, calendar.timeZone);
+        console.log(`${when}  ${e.title}  [${e.source}]`);
+      }
+      if (errors.length) process.exitCode = 1;
+    } finally {
+      core.close();
+    }
+  });
+
+/** `keitra` on its own: straight into the conversation with the secretary, like `claude`. */
+async function launchChat(opts: { dataDir?: string; skillsDir: string; repoPath: string }): Promise<void> {
+  const core = KeitraCore.open(opts.dataDir, opts.skillsDir);
+  const repo = registerRepo(core, opts.repoPath);
+  process.stdout.write("Keitraを起動しています…\r");
+  const daemon = await ensureDaemon({
+    dataDir: core.paths.dataDir,
+    skillsDir: opts.skillsDir,
+    explicitDataDir: opts.dataDir,
+  });
+  process.stdout.write("\x1b[2K\r");
+  const next: { how: "quit" | "tui" } = { how: "quit" };
+  try {
+    const { render } = await import("ink");
+    const { ChatApp } = await import("./tui/ChatApp.js");
+    const instance = render(
+      React.createElement(ChatApp, {
+        core,
+        repoName: repo?.name ?? null,
+        unavailable: chatUnavailableReason(daemon),
+        send: (text: string) => sendToSecretary(core, text, repo?.path ?? null),
+        onExit: (how: "quit" | "tui") => {
+          next.how = how;
+        },
+      }),
+      { exitOnCtrlC: false },
+    );
+    await instance.waitUntilExit();
+  } finally {
+    core.close();
+  }
+  if (next.how === "tui") {
+    await launchTui({ dataDir: opts.dataDir, repoPath: repo?.path ?? opts.repoPath });
+    return;
+  }
+  console.log("秘書とタスクは裏で動き続けます。止めるときは keitra daemon stop。");
+}
+
+program
+  .command("start", { isDefault: true })
+  .description("Talk to the secretary (what plain `keitra` does); starts keitrad if needed")
+  .option("--data-dir <path>", "override the data directory (default: ~/.keitra)")
+  .option("--skills-dir <path>", "override the skills directory", DEFAULT_SKILLS_DIR)
+  .option("--repo-path <path>", "where you are working (default: cwd)", process.cwd())
+  .action(launchChat);
 
 program
   .command("tui")

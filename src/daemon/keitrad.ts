@@ -4,6 +4,9 @@ import { dirname } from "node:path";
 import type { KeitraCore } from "../core/keitraCore.js";
 import type { Task } from "../core/domain/task.js";
 import type { TaskStatus } from "../core/domain/status.js";
+import type { Notifier } from "../core/notify/notifier.js";
+import type { CalendarEvent } from "../core/calendar/calendarEvent.js";
+import { clockTime } from "../core/calendar/timeZone.js";
 import {
   DaemonRequestSchema,
   isProcessAlive,
@@ -20,10 +23,18 @@ export interface TaskExecutor {
 
 /** The secretary conversation keitrad hosts (SecretaryChat; a fake in tests). */
 export interface ChatHost {
-  send(content: string): { messageId: number; reply: Promise<string> };
-  notify(content: string, taskId: string): Promise<string>;
+  send(content: string, opts?: { repoPath?: string }): { messageId: number; reply: Promise<string> };
+  notify(content: string, taskId?: string): Promise<string>;
   stop(): Promise<void>;
 }
+
+/** Says which calendar events are coming up (CalendarReminder; a fake in tests). */
+export interface ReminderSource {
+  due(now: Date): Promise<CalendarEvent[]>;
+  readonly timeZone: string;
+}
+
+const REMINDER_INTERVAL_MS = 60_000;
 
 /** Status changes worth telling the user about. */
 const NOTIFY_ON: ReadonlySet<string> = new Set(["DONE", "FAILED", "WAITING_USER"]);
@@ -68,12 +79,22 @@ export class Keitrad {
   private readonly running = new Map<string, Promise<void>>();
   private stopped = false;
   private eventCursor = 0;
+  private lastReminderCheck = 0;
+  private reminderInFlight = false;
 
   constructor(
     private readonly core: KeitraCore,
     private readonly paths: DaemonPaths,
     private readonly executor: TaskExecutor,
-    private readonly opts: { tickMs?: number; log?: (line: string) => void; chat?: ChatHost } = {},
+    private readonly opts: {
+      tickMs?: number;
+      log?: (line: string) => void;
+      chat?: ChatHost;
+      /** Desktop notifications, for when the conversation screen isn't in front of the user. */
+      notifier?: Notifier;
+      reminders?: ReminderSource;
+      now?: () => number;
+    } = {},
   ) {}
 
   async start(): Promise<RecoveryReport> {
@@ -196,14 +217,45 @@ export class Keitrad {
               : "失敗";
         const note = `「${task.title}」(${task.id}) が${label}になりました。`;
         forwarded++;
-        if (this.opts.chat) {
-          this.opts.chat.notify(note, task.id).catch((err: unknown) => {
-            this.log(`secretary notice: ${err instanceof Error ? err.message : String(err)}`);
-          });
-        } else {
-          this.core.secretaryMessages.append({ role: "system", content: note, taskId: task.id });
-        }
+        this.opts.notifier?.notify("Keitra", `「${task.title}」が${label}になりました`);
+        this.tell(note, task.id);
       }
+    }
+  }
+
+  /** At most once a minute: tells the user about calendar events starting soon. */
+  async checkReminders(): Promise<number> {
+    const reminders = this.opts.reminders;
+    const now = this.opts.now?.() ?? Date.now();
+    if (!reminders || this.reminderInFlight || now - this.lastReminderCheck < REMINDER_INTERVAL_MS) return 0;
+    this.lastReminderCheck = now;
+    this.reminderInFlight = true;
+    try {
+      const due = await reminders.due(new Date(now));
+      for (const event of due) {
+        const minutes = Math.max(1, Math.round((event.start.getTime() - now) / 60_000));
+        const at = clockTime(event.start, reminders.timeZone);
+        const where = event.location ? `、場所: ${event.location}` : "";
+        this.opts.notifier?.notify("Keitra", `あと${minutes}分で「${event.title}」（${at}〜）`);
+        this.tell(`予定のお知らせ: もうすぐ「${event.title}」です（${at}から、あと${minutes}分${where}）。`);
+      }
+      return due.length;
+    } catch (err) {
+      this.log(`calendar: ${err instanceof Error ? err.message : String(err)}`);
+      return 0;
+    } finally {
+      this.reminderInFlight = false;
+    }
+  }
+
+  /** A note for the conversation: through the secretary when it runs, as a plain line otherwise. */
+  private tell(note: string, taskId?: string): void {
+    if (this.opts.chat) {
+      this.opts.chat.notify(note, taskId).catch((err: unknown) => {
+        this.log(`secretary notice: ${err instanceof Error ? err.message : String(err)}`);
+      });
+    } else {
+      this.core.secretaryMessages.append({ role: "system", content: note, taskId });
     }
   }
 
@@ -211,6 +263,7 @@ export class Keitrad {
   tick(): void {
     if (this.stopped) return;
     this.forwardStatusChanges();
+    void this.checkReminders();
     const candidates = this.core.taskService
       .list()
       .filter(
@@ -270,7 +323,7 @@ export class Keitrad {
       }
       case "chat": {
         if (!this.opts.chat) return { ok: false, error: "the secretary chat is not running in this keitrad" };
-        const { messageId, reply } = this.opts.chat.send(request.message);
+        const { messageId, reply } = this.opts.chat.send(request.message, { repoPath: request.repoPath });
         // SecretaryChat logs its own failures and writes them into the conversation.
         reply.catch(() => undefined);
         return { ok: true, pid: process.pid, messageId };

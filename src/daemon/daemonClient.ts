@@ -30,7 +30,12 @@ export const DaemonRequestSchema = z.discriminatedUnion("type", [
   /** Runs an action the user already approved (approval itself never goes through the socket). */
   z.object({ type: z.literal("execute_outbound"), id: z.number().int().positive() }),
   /** A message for the secretary; the reply lands in secretary_messages. */
-  z.object({ type: z.literal("chat"), message: z.string().min(1).max(16_000) }),
+  z.object({
+    type: z.literal("chat"),
+    message: z.string().min(1).max(16_000),
+    /** The repository the user is talking from, so the secretary knows which one "this" is. */
+    repoPath: z.string().max(4096).optional(),
+  }),
   z.object({ type: z.literal("shutdown") }),
 ]);
 

@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Box, Text, useApp, useInput, useStdin, useStdout } from "ink";
 import { startTaskRun } from "../runtime/taskLauncher.js";
+import { approveOutbound, declineOutbound, outboundDetailLines } from "../runtime/decisions.js";
 import { failTask } from "../runtime/flowFactory.js";
 import { daemonPaths, daemonRunning, sendDaemonRequest } from "../daemon/daemonClient.js";
 import type { KeitraCore } from "../core/keitraCore.js";
@@ -80,22 +81,10 @@ function isMouseInputSequence(input: string): boolean {
 }
 
 /** The full text behind `v`: what a pending push/PR or tool call would do. */
-function decisionDetailLines(taskId: string, outbound: OutboundActionRecord[], approvals: Approval[]): string[] {
+function decisionDetailLines(core: KeitraCore, outbound: OutboundActionRecord[], approvals: Approval[]): string[] {
   const lines: string[] = [];
   const action = [...outbound].reverse().find((a) => a.status === "proposed" || a.status === "approved") ?? outbound[outbound.length - 1];
-  if (action) {
-    const payload = JSON.parse(action.payloadJson) as Record<string, unknown>;
-    lines.push(
-      `push/PR #${action.id} [${action.status}]`,
-      `${String(payload.remote)}/${String(payload.branch)} -> ${String(payload.base)}${payload.draft ? " (draft)" : ""}`,
-      `commit: ${String(payload.headCommit)}`,
-      `title: ${String(payload.title)}`,
-      "",
-      ...String(payload.body).split(/\r?\n/),
-      "",
-      `差分の全文: keitra task:diff ${taskId}`,
-    );
-  }
+  if (action) lines.push(...outboundDetailLines(core, action.id));
   for (const approval of approvals) {
     const request = approval.request as { toolCall?: { title?: string; rawInput?: unknown } };
     lines.push(
@@ -176,7 +165,7 @@ export function App({ core, repoPath }: AppProps): React.JSX.Element {
   }, [events]);
   const outboundSummary = useMemo(() => outboundLine(decisions.outbound), [decisions]);
   const detailLines = useMemo(
-    () => (showDetail && activeTaskId ? decisionDetailLines(activeTaskId, decisions.outbound, decisions.approvals) : undefined),
+    () => (showDetail && activeTaskId ? decisionDetailLines(core, decisions.outbound, decisions.approvals) : undefined),
     [showDetail, activeTaskId, decisions],
   );
 
@@ -187,34 +176,18 @@ export function App({ core, repoPath }: AppProps): React.JSX.Element {
       .reverse()
       .find((a) => a.status === "proposed" || (approve && a.status === "approved"));
     if (action) {
-      try {
-        if (!approve) {
-          core.outbound.deny(action.id, "user", "declined from TUI");
-          setStatusMessage("push/PRを見送りました。結果は手元に残っています");
-          return;
+      if (!approve) {
+        try {
+          setStatusMessage(declineOutbound(core, action.id, "declined from TUI"));
+        } catch (err) {
+          setStatusMessage(err instanceof Error ? err.message : String(err));
         }
-        if (action.status === "proposed") core.outbound.approve(action.id, "user");
-      } catch (err) {
-        setStatusMessage(err instanceof Error ? err.message : String(err));
         return;
       }
       setStatusMessage("承認しました。pushとPR作成を実行しています");
-      const paths = daemonPaths(core.paths.dataDir);
-      if (daemonRunning(paths)) {
-        // keitrad runs it, so closing the TUI doesn't cut a push half-way.
-        void sendDaemonRequest(paths, { type: "execute_outbound", id: action.id }).then((reply) => {
-          if (!reply?.ok) setStatusMessage(reply ? reply.error : "keitradに渡せませんでした。もう一度 a を押してください");
-        });
-        return;
-      }
-      void core.outbound
-        .execute(action.id)
-        .then((result) =>
-          setStatusMessage(
-            result.status === "executed" ? `PRを作成しました: ${result.url}` : `PRを作れませんでした: ${result.message}`,
-          ),
-        )
-        .catch((err: unknown) => setStatusMessage(err instanceof Error ? err.message : String(err)));
+      approveOutbound(core, action.id).then(setStatusMessage, (err: unknown) =>
+        setStatusMessage(err instanceof Error ? err.message : String(err)),
+      );
       return;
     }
     const tool = decisions.approvals[0];

@@ -4,6 +4,8 @@ import type { Task } from "../domain/task.js";
 import { canTransition } from "../domain/status.js";
 import { loadRepositoryConfig } from "../config/repositoryConfig.js";
 import { hasIncomingResult, incomingDiff, incomingRefFor } from "../container/incomingResult.js";
+import type { CalendarService } from "../calendar/calendarService.js";
+import { dateTimeLabel } from "../calendar/timeZone.js";
 
 /** Starts a saved task's run somewhere else (keitrad); the tools never run agents themselves. */
 export interface TaskLauncher {
@@ -28,6 +30,8 @@ export class SecretaryToolError extends Error {
 /** Every tool the secretary has; its chat session may call these and nothing else. */
 export const SECRETARY_TOOL_NAMES = [
   "keitra_list_tasks",
+  "keitra_status_overview",
+  "keitra_upcoming_events",
   "keitra_get_task",
   "keitra_create_task",
   "keitra_send_followup",
@@ -51,7 +55,7 @@ function json(value: unknown): string {
  * machine stops at a proposal. There is deliberately no tool that approves,
  * denies or executes an outbound action, edits files or runs commands.
  */
-export function secretaryTools(core: KeitraCore, launcher: TaskLauncher): SecretaryTool[] {
+export function secretaryTools(core: KeitraCore, launcher: TaskLauncher, calendar?: CalendarService): SecretaryTool[] {
   const taskById = (id: string): Task => {
     try {
       return core.taskService.get(id);
@@ -81,6 +85,88 @@ export function secretaryTools(core: KeitraCore, launcher: TaskLauncher): Secret
             .filter((t) => args.include_done || (t.status !== "DONE" && t.status !== "CANCELLED"))
             .map((t) => ({ id: t.id, title: t.title, status: t.status, waiting: t.waitingKind, priority: t.priority })),
         }),
+    },
+    {
+      name: "keitra_status_overview",
+      description:
+        "Everything in flight at once, for \"how is it going?\": every open task with its status, what it waits on, " +
+        "its latest step and worker message, the last test result and open push/PR proposals, plus tasks that " +
+        "finished or failed in the last 24 hours and the next few calendar events.",
+      schema: z.object({}).strict(),
+      run: async () => {
+        const dayAgo = Date.now() - 24 * 60 * 60 * 1000;
+        const repoNames = new Map(core.repositories.list().map((r) => [r.id, r.name]));
+        const tasks = core.taskService
+          .list()
+          .filter(
+            (t) =>
+              (t.status !== "DONE" && t.status !== "CANCELLED" && t.status !== "FAILED") ||
+              Date.parse(t.updatedAt) >= dayAgo,
+          )
+          .map((t) => {
+            const lastEvent = core.events.listRecentByTaskId(t.id, 1)[0];
+            const lastWorker = [...core.messageService.history(t.id)].reverse().find((m) => m.role === "agent");
+            const verification = latestVerification(t.id);
+            return {
+              id: t.id,
+              title: t.title,
+              repository: repoNames.get(t.repositoryId),
+              status: t.status,
+              waiting: t.waitingKind,
+              updated_at: t.updatedAt,
+              latest_step: lastEvent ? { event: lastEvent.event, at: lastEvent.timestamp } : null,
+              latest_worker_message: lastWorker ? lastWorker.content.slice(-600) : null,
+              tests_passed: verification ? verification.testPassed ?? null : null,
+              open_proposals: core.outbound
+                .listByTask(t.id)
+                .filter((a) => a.status === "proposed" || a.status === "approved" || a.status === "executing")
+                .map((a) => ({ id: a.id, status: a.status })),
+            };
+          });
+        let calendarEvents: unknown = "no calendar configured";
+        if (calendar?.configured) {
+          const now = new Date();
+          const { events, errors } = await calendar.upcoming(now, new Date(now.getTime() + 12 * 60 * 60 * 1000));
+          calendarEvents = {
+            next: events.slice(0, 5).map((e) => ({ title: e.title, when: dateTimeLabel(e.start, calendar.timeZone), all_day: e.allDay })),
+            unreadable_sources: errors.map((e) => e.source),
+          };
+        }
+        return json({
+          now: new Date().toISOString(),
+          counts: {
+            open: tasks.filter((t) => !["DONE", "FAILED", "CANCELLED"].includes(t.status)).length,
+            waiting_for_user: tasks.filter((t) => t.status === "WAITING_USER").length,
+            queued: tasks.filter((t) => t.status === "QUEUED" || t.status === "PREPARING").length,
+          },
+          tasks,
+          calendar: calendarEvents,
+        });
+      },
+    },
+    {
+      name: "keitra_upcoming_events",
+      description:
+        "The user's calendar events from now until `hours` ahead (default 24, max 168), with start and end in the user's time zone.",
+      schema: z.object({ hours: z.number().int().min(1).max(168).optional() }).strict(),
+      run: async (args: { hours?: number }) => {
+        if (!calendar?.configured) {
+          return json({ configured: false, note: "No calendar is set up. The user can add one under calendar: in ~/.keitra/config.yaml." });
+        }
+        const now = new Date();
+        const { events, errors } = await calendar.upcoming(now, new Date(now.getTime() + (args.hours ?? 24) * 60 * 60 * 1000));
+        return json({
+          time_zone: calendar.timeZone,
+          events: events.slice(0, 50).map((e) => ({
+            title: e.title,
+            start: dateTimeLabel(e.start, calendar.timeZone),
+            end: dateTimeLabel(e.end, calendar.timeZone),
+            all_day: e.allDay,
+            location: e.location,
+          })),
+          unreadable_sources: errors.map((e) => ({ source: e.source, error: e.message })),
+        });
+      },
     },
     {
       name: "keitra_get_task",
@@ -264,7 +350,10 @@ export function secretaryTools(core: KeitraCore, launcher: TaskLauncher): Secret
             waitingKind: "approval",
           });
         }
-        note(`PRの準備ができました。承認すると送ります（keitra outbound:approve ${action.id}、TUIなら a）。`, task.id);
+        note(
+          `PRの準備ができました。承認すると送ります（会話画面なら /approve ${action.id}、TUIなら a、コマンドなら keitra outbound:approve ${action.id}）。`,
+          task.id,
+        );
         return json({ action_id: action.id, status: action.status, note: "waiting for the user's own approval" });
       },
     },

@@ -18,7 +18,10 @@ import type {
   SessionOptions,
 } from "../src/core/agent/agentAdapter.js";
 import type { SessionUpdate } from "../src/core/agent/acpSchemas.js";
-import { Keitrad, type ChatHost } from "../src/daemon/keitrad.js";
+import { Keitrad, type ChatHost, type ReminderSource } from "../src/daemon/keitrad.js";
+import { CalendarService } from "../src/core/calendar/calendarService.js";
+import type { CalendarEvent } from "../src/core/calendar/calendarEvent.js";
+import type { Notifier } from "../src/core/notify/notifier.js";
 import { daemonPaths, sendDaemonRequest } from "../src/daemon/daemonClient.js";
 
 const OPTIONS = [
@@ -119,6 +122,35 @@ describe("secretary conversation", () => {
       core.repositories.ensure(join(dir, "other"), "other");
       await expect(tool("keitra_create_task").call({ title: "x", description: "y" })).rejects.toThrow(/which repository/);
       expect(launcher.runs).toEqual([]);
+    });
+
+    it("sums up every task for \"how is it going?\", with the calendar when there is one", async () => {
+      const working = core.taskService.create({ repositoryId, title: "Fix login", description: "" });
+      moveTo(working.id, ["ANALYZING", "PREPARING", "WORKING"]);
+      core.messageService.send({ taskId: working.id, role: "agent", content: "テストを直しています" }, "test");
+      const waiting = core.taskService.create({ repositoryId, title: "Docs", description: "" });
+      moveTo(waiting.id, ["ANALYZING", "PREPARING", "WORKING", "TESTING", "REVIEWING"]);
+      core.taskService.transition(waiting.id, "WAITING_USER", { actor: "test", waitingKind: "input" });
+      const done = core.taskService.create({ repositoryId, title: "Old", description: "" });
+      moveTo(done.id, ["ANALYZING", "FAILED"]);
+
+      const out = JSON.parse(await tool("keitra_status_overview").call({}));
+      expect(out.counts).toEqual({ open: 2, waiting_for_user: 1, queued: 0 });
+      expect(out.tasks.map((t: { title: string }) => t.title).sort()).toEqual(["Docs", "Fix login", "Old"]);
+      expect(out.tasks.find((t: { id: string }) => t.id === working.id).latest_worker_message).toBe("テストを直しています");
+      expect(out.calendar).toBe("no calendar configured");
+
+      const soon = new Date(Date.now() + 30 * 60_000);
+      const calendar = new CalendarService(
+        [{ name: "g", events: async () => [{ key: "k", title: "定例", start: soon, end: soon, allDay: false, source: "g" } as CalendarEvent] }],
+        "Asia/Tokyo",
+      );
+      const withCalendar = secretaryTools(core, launcher, calendar);
+      const overview = JSON.parse(await withCalendar.find((t) => t.name === "keitra_status_overview")!.call({}));
+      expect(overview.calendar.next.map((e: { title: string }) => e.title)).toEqual(["定例"]);
+      const upcoming = JSON.parse(await withCalendar.find((t) => t.name === "keitra_upcoming_events")!.call({ hours: 2 }));
+      expect(upcoming.events.map((e: { title: string }) => e.title)).toEqual(["定例"]);
+      expect(JSON.parse(await tool("keitra_upcoming_events").call({})).configured).toBe(false);
     });
 
     it("rejects unknown arguments", async () => {
@@ -285,6 +317,16 @@ describe("secretary conversation", () => {
       });
     }
 
+    it("tells the secretary which registered repository the user is talking from", async () => {
+      const adapter = new FakeSecretaryAdapter(["はい"]);
+      const chat = chatWith(adapter);
+      await chat.send("テストを足して", { repoPath: dir }).reply;
+      expect(adapter.prompts[0]).toContain("テストを足して\n\n（ユーザーはリポジトリ「app」で話しかけています）");
+      expect(core.secretaryMessages.recent(5)[0]!.content).toBe("テストを足して");
+      await chat.send("ほか", { repoPath: "/not/registered" }).reply;
+      expect(adapter.prompts[1]).toBe("ほか");
+    });
+
     it("keeps the conversation and primes only a new session", async () => {
       const adapter = new FakeSecretaryAdapter(["了解です、タスクを作ります。", "動いています。"]);
       const chat = chatWith(adapter);
@@ -337,12 +379,12 @@ describe("secretary conversation", () => {
   describe("keitrad", () => {
     class FakeChat implements ChatHost {
       sent: string[] = [];
-      notices: Array<{ content: string; taskId: string }> = [];
+      notices: Array<{ content: string; taskId?: string }> = [];
       send(content: string) {
         this.sent.push(content);
         return { messageId: core.secretaryMessages.append({ role: "user", content }).id, reply: Promise.resolve("ok") };
       }
-      async notify(content: string, taskId: string) {
+      async notify(content: string, taskId?: string) {
         this.notices.push({ content, taskId });
         return "";
       }
@@ -393,6 +435,44 @@ describe("secretary conversation", () => {
       } finally {
         await daemon.stop();
       }
+    });
+
+    it("reminds about upcoming events once a minute at most, in the chat and on the desktop", async () => {
+      const chat = new FakeChat();
+      const desktop: string[] = [];
+      const notifier: Notifier = { notify: (_title, message) => desktop.push(message) };
+      let now = Date.parse("2026-12-16T00:50:00Z");
+      const start = new Date("2026-12-16T01:00:00Z");
+      let pending: CalendarEvent[] = [
+        { key: "a", title: "定例", start, end: start, allDay: false, location: "会議室A", source: "g" },
+      ];
+      const reminders: ReminderSource = {
+        timeZone: "Asia/Tokyo",
+        due: async () => {
+          const out = pending;
+          pending = [];
+          return out;
+        },
+      };
+      const daemon = new Keitrad(core, daemonPaths(dir), { run: async () => undefined, resume: async () => undefined }, {
+        tickMs: 60_000,
+        chat,
+        notifier,
+        reminders,
+        now: () => now,
+      });
+      expect(await daemon.checkReminders()).toBe(1);
+      expect(chat.notices).toEqual([
+        { content: "予定のお知らせ: もうすぐ「定例」です（10:00から、あと10分、場所: 会議室A）。", taskId: undefined },
+      ]);
+      expect(desktop).toEqual(["あと10分で「定例」（10:00〜）"]);
+      now += 30_000;
+      expect(await daemon.checkReminders()).toBe(0);
+
+      const task = core.taskService.create({ repositoryId, title: "t", description: "" });
+      moveTo(task.id, ["ANALYZING", "FAILED"]);
+      daemon.forwardStatusChanges();
+      expect(desktop.at(-1)).toBe("「t」が失敗になりました");
     });
 
     it("closes out a reply left half-written by a crash", async () => {

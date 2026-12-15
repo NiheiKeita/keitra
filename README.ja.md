@@ -21,12 +21,13 @@ keitra init            # 初回セットアップ: ~/.keitra/{keitra.db,config.y
 keitra doctor          # Node バージョン、`claude` CLI、DB を確認
 
 cd /path/to/your/repo
-keitra                  # インタラクティブ TUI を起動
+keitra                  # 秘書との会話を開く（claude と打ったときのように）
+keitra tui              # 全タスクのカード表示
 keitra ask "Fix the off-by-one bug in the pagination code"
 ```
 
-サブコマンドなしで `keitra` を実行すると、インタラクティブ TUI が開きます。
-`keitra ask` は同じワークフローをシェルから一度に実行します。secretary が
+サブコマンドなしで `keitra` を実行すると、秘書との会話画面が開きます（keitrad が
+動いていなければ裏で起動します）。`keitra ask` は一つのタスクをシェルから一度に実行します。secretary が
 タスクを計画し、ブランチと git worktree を作成し、適用可能な skill を添付し、
 作業担当のエージェント (デフォルトは Claude Code) を隔離された worktree で
 実行します。最後に、単に「エージェントの発話が止まった」ことではなく、
@@ -51,7 +52,9 @@ keitra ask "Fix the off-by-one bug in the pagination code"
 | `keitra approval:list <taskId>` | タスクの保留中 approval を一覧表示 |
 | `keitra approval:grant <approvalId>` / `approval:deny` | 別ターミナルから保留中 approval を許可 / 拒否 |
 | `keitra queue:process` | エージェント容量不足でキューに入ったタスクを再開 |
-| `keitra` / `keitra tui` | インタラクティブなターミナル UI を起動 |
+| `keitra` | 秘書との会話画面を開く（必要なら keitrad を起動） |
+| `keitra tui` | 全タスクのカード表示を開く |
+| `keitra calendar:check [--hours n]` | 設定したカレンダーを読み、この先の予定を表示する |
 | `keitra agent:test "<message>"` | 低レベル: Claude Code へ ACP で 1 往復だけ送る |
 | `keitra init --repo <path> [--runtime host\|container]` | リポジトリに `.keitra/repository.yaml` を作る（Docker が動いていれば `container` を提案） |
 | `keitra daemon start` / `daemon stop` / `daemon status` | 常駐プロセス keitrad を起動 / 停止 / 状態表示 |
@@ -81,10 +84,21 @@ Keitra 本体が外側で結果を確かめ、あなたの承認を得てから 
 docker build -t keitra/worker:latest docker/worker   # ワーカーイメージ（初回だけ）
 cd /path/to/your/repo
 keitra init --repo .        # Docker が動いていれば runtime: container で作成
-keitra daemon start         # 秘書と常駐プロセスを起動
-keitra chat "ログイン画面のバリデーションを直して"
-keitra                      # TUI。n で秘書との会話、あなた待ちのカードが上に並ぶ
+keitra                      # 秘書との会話。keitrad は裏で自動起動
 ```
+
+会話画面では、話しかけるだけです。
+
+- **いくつも同時に頼める:** 「ログインのバリデーションを直して、日付の関数にテストも足して」と言えば
+  タスクが二つでき、それぞれのコンテナで並行に進みます（`max_running_agents` まで。超えた分は順番待ち）。
+- **「今どんな感じ？」:** 動いているもの、あなた待ちのもの、終わったもの・失敗したものを全部まとめて答えます。
+- **終わったら知らせる:** 会話の中で秘書が報告し、デスクトップ通知も出ます（macOS、Linux は `notify-send`。
+  `desktop_notifications: false` で止められます）。
+- **予定:** カレンダーを設定すると（下記）「あと10分で定例だよ」と教えてくれます。
+- **承認:** あなた待ちのものは入力欄の上に出続けます。`/show 3` で push/PR の提案を読み、`/approve 3` で
+  push して PR を作り、`/deny 3` で見送ります。ほかに `/tasks`、`/tui`、`/help`、`/exit`。
+
+画面を閉じても秘書とタスクは裏で動き続けます。止めるときは `keitra daemon stop` です。
 
 流れは次のとおりです。
 
@@ -95,9 +109,9 @@ keitra                      # TUI。n で秘書との会話、あなた待ちの
 3. **検証:** 成果は bundle で持ち出し、`refs/keitra/incoming/<タスクID>` に取り込みます。ネットワークのない別コンテナで
    `test_command` を流し直し、触ってはいけないパスも確かめます。テストが落ちたら、ログを渡して自動でやり直させます（`auto_retry`）。
 4. **レビュー:** `review.reviewers` に書いたエージェントが差分をレビューし、直すべき指摘があれば担当 AI に戻します。
-5. **GitHub:** push と PR は提案として用意され、カードが「承認待ち」になります。TUI で `a`（`v` で内容、`d` で見送り）、
-   または `keitra outbound:approve <id>` を実行したときだけ、Keitra 本体が push して draft PR を作ります。
-   会話で「いいよ」と言っても承認にはなりません。
+5. **GitHub:** push と PR は提案として用意され、カードが「承認待ち」になります。会話画面で `/approve <id>` と打つか、
+   TUI で `a`（`v` で内容、`d` で見送り）、または `keitra outbound:approve <id>` を実行したときだけ、
+   Keitra 本体が push して draft PR を作ります。秘書に「いいよ」と言っても承認にはなりません。
 
 keitrad はタスクの終了や「あなた待ち」を秘書に伝え、秘書が短く報告します。keitrad が止まっていても、
 TUI と `task:run` はこれまでどおり動きます。
@@ -128,6 +142,31 @@ reviewers:
     command: my-review-cli
     args: ["--prompt", "{prompt}"]
 ```
+
+### カレンダー
+
+`~/.keitra/config.yaml` に読み込み元を一つ以上書き、`keitra calendar:check` で読めるか確かめます。
+
+```yaml
+calendar:
+  remind_minutes_before: 10
+  sources:
+    - type: google     # 設定 > カレンダー > 「iCal 形式の非公開アドレス」
+      url: https://calendar.google.com/calendar/ical/.../basic.ics
+    - type: outlook    # Outlook on the web > 設定 > 予定表 > 共有予定表 > 予定表を公開 > ICS
+      url: https://outlook.office365.com/owa/calendar/.../calendar.ics
+    - type: icloud     # カレンダー > 共有 > 公開カレンダー（webcal:// のままで大丈夫）
+      url: webcal://p01-caldav.icloud.com/published/2/...
+    - type: ics        # 任意の .ics ファイルか URL
+      path: ~/calendars/work.ics
+    - type: command    # [{"title","start","end","all_day","location"}] を JSON で出すコマンドなら何でも
+      command: /usr/local/bin/my-calendar-export
+      args: ["{from}", "{to}"]
+```
+
+これらのアドレスはパスワードと同じ扱いなので、`~/.keitra/config.yaml` にだけ書いてください。
+秘書に渡るのは予定の題名と時刻だけで、アドレスは渡りません。繰り返し予定、タイムゾーン、終日の予定に対応し、
+カレンダーは `refresh_minutes`（既定 5 分）ごとに読み直します。
 
 設計の詳細は [docs/duet-architecture.ja.md](./docs/duet-architecture.ja.md) にあります。
 

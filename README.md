@@ -20,12 +20,14 @@ keitra init            # one-time setup: creates ~/.keitra/{keitra.db,config.yam
 keitra doctor           # sanity-checks Node version, `claude` CLI, DB
 
 cd /path/to/your/repo
-keitra                  # launches the interactive TUI
+keitra                  # talk to the secretary, like typing `claude`
+keitra tui              # the card view of every task
 keitra ask "Fix the off-by-one bug in the pagination code"
 ```
 
-Running `keitra` with no subcommand opens the interactive TUI. `keitra ask`
-does the same workflow in one shot from the shell: the secretary plans the
+Running `keitra` with no subcommand opens the conversation with the secretary
+(starting keitrad in the background if it isn't running). `keitra ask`
+does a single task in one shot from the shell: the secretary plans the
 task, a branch + git worktree are created, applicable skills are attached,
 the working agent (Claude Code by default) runs in that isolated worktree,
 and the task is marked DONE/FAILED/WAITING_USER based on real completion
@@ -50,7 +52,9 @@ checks — not just "the agent stopped talking".
 | `keitra approval:list <taskId>` | List a task's pending approvals |
 | `keitra approval:grant <approvalId>` / `approval:deny` | Resolve a pending approval from another terminal |
 | `keitra queue:process` | Resume tasks queued because agent capacity was full |
-| `keitra` / `keitra tui` | Launch the interactive terminal UI |
+| `keitra` | Talk to the secretary (starts keitrad if needed) |
+| `keitra tui` | Launch the card view of every task |
+| `keitra calendar:check [--hours n]` | Read the configured calendars and list what's coming up |
 | `keitra agent:test "<message>"` | Low-level: one raw round-trip to Claude Code over ACP |
 | `keitra init --repo <path> [--runtime host\|container]` | Write `.keitra/repository.yaml` for a repo (suggests `container` when Docker answers) |
 | `keitra daemon start` / `daemon stop` / `daemon status` | Start / stop / inspect keitrad, the background process |
@@ -79,10 +83,23 @@ result from the outside, and only after your approval does it push and open a pu
 docker build -t keitra/worker:latest docker/worker   # worker image (once)
 cd /path/to/your/repo
 keitra init --repo .        # runtime: container when Docker answers
-keitra daemon start         # starts the secretary and the background process
-keitra chat "Fix the validation on the login screen"
-keitra                      # the TUI: n talks to the secretary, cards waiting on you come first
+keitra                      # talk to the secretary; keitrad starts in the background
 ```
+
+In that screen you just type:
+
+- **Several requests at once:** "fix the login validation, and add tests for the date helper" becomes
+  two tasks, each in its own container, running side by side (up to `max_running_agents`; the rest
+  wait their turn).
+- **"How's it going?":** the secretary answers for every task at once: what's running, what waits on
+  you, what finished or failed.
+- **When something finishes:** the secretary tells you in the conversation, and a desktop
+  notification pops up (macOS, or Linux with `notify-send`; `desktop_notifications: false` turns it off).
+- **Your schedule:** with a calendar set up (below), it says "the standup starts in 10 minutes".
+- **Approvals:** what waits on you stays above the input line. `/show 3` to read a push/PR proposal,
+  `/approve 3` to push and open the PR, `/deny 3` to decline. `/tasks`, `/tui`, `/help`, `/exit`.
+
+Closing the screen leaves the secretary and the tasks running; `keitra daemon stop` stops them.
 
 How it flows:
 
@@ -95,8 +112,9 @@ How it flows:
    check. Failing tests go back to the worker with the log (`auto_retry`).
 4. **Review:** the agents in `review.reviewers` review the diff; blocking findings go back to the worker.
 5. **GitHub:** the push and PR are prepared as a proposal and the card shows "waiting for approval".
-   Only `a` in the TUI (`v` to read it, `d` to decline) or `keitra outbound:approve <id>` makes Keitra
-   push and open a draft PR. Saying "go ahead" in the chat is not an approval.
+   Only `/approve <id>` typed in the conversation screen, `a` in the TUI (`v` to read it, `d` to
+   decline) or `keitra outbound:approve <id>` makes Keitra push and open a draft PR. Saying "go ahead"
+   to the secretary is not an approval.
 
 keitrad tells the secretary when a task finishes or needs you, and the secretary reports briefly.
 Without keitrad, the TUI and `task:run` work as before.
@@ -127,6 +145,31 @@ reviewers:
     command: my-review-cli
     args: ["--prompt", "{prompt}"]
 ```
+
+### Calendar
+
+Add one or more sources to `~/.keitra/config.yaml`, then check them with `keitra calendar:check`:
+
+```yaml
+calendar:
+  remind_minutes_before: 10
+  sources:
+    - type: google     # Settings > your calendar > "Secret address in iCal format"
+      url: https://calendar.google.com/calendar/ical/.../basic.ics
+    - type: outlook    # Outlook on the web > Settings > Calendar > Shared calendars > Publish a calendar > ICS
+      url: https://outlook.office365.com/owa/calendar/.../calendar.ics
+    - type: icloud     # Calendar > share > Public Calendar (webcal:// is fine)
+      url: webcal://p01-caldav.icloud.com/published/2/...
+    - type: ics        # any .ics file or URL
+      path: ~/calendars/work.ics
+    - type: command    # anything that prints [{"title","start","end","all_day","location"}] as JSON
+      command: /usr/local/bin/my-calendar-export
+      args: ["{from}", "{to}"]
+```
+
+These addresses work like passwords: keep them in `~/.keitra/config.yaml` only. The secretary sees
+event titles and times, never the addresses. Recurring events, time zones and all-day events are
+handled; calendars are re-read every `refresh_minutes` (5 by default).
 
 The design is described in [docs/duet-architecture.ja.md](./docs/duet-architecture.ja.md) (Japanese).
 
