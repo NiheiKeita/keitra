@@ -6,7 +6,7 @@ export interface TaskDetailPaneProps {
   task: Task | null;
 }
 
-export function TaskDetailPane({ task }: TaskDetailPaneProps): React.JSX.Element {
+function TaskDetailPaneImpl({ task }: TaskDetailPaneProps): React.JSX.Element {
   return (
     <Box flexDirection="column" borderStyle="round" borderColor="gray" width="50%">
       <Text bold>タスク詳細</Text>
@@ -24,3 +24,5 @@ export function TaskDetailPane({ task }: TaskDetailPaneProps): React.JSX.Element
     </Box>
   );
 }
+
+export const TaskDetailPane = React.memo(TaskDetailPaneImpl);
