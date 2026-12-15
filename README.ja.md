@@ -96,7 +96,10 @@ keitra                      # 秘書との会話。keitrad は裏で自動起動
   `desktop_notifications: false` で止められます）。
 - **予定:** カレンダーを設定すると（下記）「あと10分で定例だよ」と教えてくれます。
 - **承認:** あなた待ちのものは入力欄の上に出続けます。`/show 3` で push/PR の提案を読み、`/approve 3` で
-  push して PR を作り、`/deny 3` で見送ります。ほかに `/tasks`、`/tui`、`/help`、`/exit`。
+  push して PR を作り、`/deny 3` で見送ります。`/status` は秘書を待たずに全体をすぐ表示します。
+  ほかに `/tasks`、`/clear`、`/tui`、`/help`、`/exit`。
+- **入力:** Tab でコマンド補完、↑↓ で履歴、←→ と Ctrl+A/E で移動、Ctrl+W/U で削除、行末に `\` を付けて
+  Enter で改行。作業中のタスクと次の予定は画面の下に出続けます。
 
 画面を閉じても秘書とタスクは裏で動き続けます。止めるときは `keitra daemon stop` です。
 

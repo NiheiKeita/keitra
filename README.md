@@ -97,7 +97,10 @@ In that screen you just type:
   notification pops up (macOS, or Linux with `notify-send`; `desktop_notifications: false` turns it off).
 - **Your schedule:** with a calendar set up (below), it says "the standup starts in 10 minutes".
 - **Approvals:** what waits on you stays above the input line. `/show 3` to read a push/PR proposal,
-  `/approve 3` to push and open the PR, `/deny 3` to decline. `/tasks`, `/tui`, `/help`, `/exit`.
+  `/approve 3` to push and open the PR, `/deny 3` to decline. `/status` shows everything at once
+  without waiting for the secretary; also `/tasks`, `/clear`, `/tui`, `/help`, `/exit`.
+- **Input:** Tab completes commands, ↑↓ history, ←→ and Ctrl+A/E move, Ctrl+W/U delete, a trailing
+  `\` before Enter adds a line. Work in flight and the next calendar event stay at the bottom.
 
 Closing the screen leaves the secretary and the tasks running; `keitra daemon stop` stops them.
 

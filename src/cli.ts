@@ -29,7 +29,7 @@ import { secretaryTools } from "./core/secretary/secretaryTools.js";
 import { McpToolServer } from "./core/secretary/mcpServer.js";
 import { SecretaryChat } from "./core/secretary/secretaryChat.js";
 import { CalendarReminder, CalendarService } from "./core/calendar/calendarService.js";
-import { dateTimeLabel } from "./core/calendar/timeZone.js";
+import { clockTime, dateTimeLabel } from "./core/calendar/timeZone.js";
 import { desktopNotifier } from "./core/notify/desktopNotifier.js";
 import { chatUnavailableReason, registerRepo, sendToSecretary } from "./runtime/chatSession.js";
 import { launchTaskRun } from "./runtime/taskLauncher.js";
@@ -936,6 +936,15 @@ async function launchChat(opts: { dataDir?: string; skillsDir: string; repoPath:
     explicitDataDir: opts.dataDir,
   });
   process.stdout.write("\x1b[2K\r");
+  const calendar = CalendarService.fromConfig(core.config.calendar);
+  const nextEvent = calendar.configured
+    ? async () => {
+        const now = new Date();
+        const { events } = await calendar.upcoming(now, new Date(now.getTime() + 6 * 3_600_000));
+        const event = events.find((e) => !e.allDay && e.start.getTime() > now.getTime());
+        return event ? { title: event.title, at: clockTime(event.start, calendar.timeZone), start: event.start } : null;
+      }
+    : undefined;
   const next: { how: "quit" | "tui" } = { how: "quit" };
   try {
     const { render } = await import("ink");
@@ -945,6 +954,7 @@ async function launchChat(opts: { dataDir?: string; skillsDir: string; repoPath:
         core,
         repoName: repo?.name ?? null,
         unavailable: chatUnavailableReason(daemon),
+        nextEvent,
         send: (text: string) => sendToSecretary(core, text, repo?.path ?? null),
         onExit: (how: "quit" | "tui") => {
           next.how = how;
