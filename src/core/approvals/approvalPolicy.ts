@@ -28,7 +28,9 @@ function commandFor(request: PermissionRequest): string | null {
 export function decideApproval(
   request: PermissionRequest,
   patterns: readonly string[] = DEFAULT_AUTO_APPROVE_PATTERNS,
+  opts: { runtime?: "host" | "container" } = {},
 ): ApprovalDecision {
+  if (opts.runtime === "container") return decideContainerApproval(request);
   const command = commandFor(request);
   if (!command) return "needs_approval";
   const matches = patterns.some((pattern) => new RegExp(pattern).test(command));
@@ -48,4 +50,18 @@ export function pickRejectOption(request: PermissionRequest): { optionId: string
   if (rejectOnce) return { optionId: rejectOnce.optionId };
   const last = request.options[request.options.length - 1];
   return last ? { optionId: last.optionId } : null;
+}
+
+/**
+ * In a worker container the agent only reaches its own throwaway clone: no
+ * remote, no credentials, no host files. So ordinary edits, builds, tests and
+ * commits are approved without bothering the user. The hard command denylist
+ * still runs first (in ApprovalService), and tool calls that reach outside
+ * the container through an MCP server still need a human.
+ */
+export function decideContainerApproval(request: PermissionRequest): ApprovalDecision {
+  const title = request.toolCall?.title ?? "";
+  const toolName = typeof request.toolCall?.["toolName"] === "string" ? request.toolCall["toolName"] : "";
+  if (/^mcp__/.test(title) || /^mcp__/.test(toolName)) return "needs_approval";
+  return "auto_approve";
 }

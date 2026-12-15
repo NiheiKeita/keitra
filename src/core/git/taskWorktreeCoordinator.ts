@@ -28,6 +28,13 @@ export class TaskWorktreeCoordinator {
     private readonly skillsDir?: string,
   ) {}
 
+  private containerCleanup?: (taskId: string, actor: string, reason: string) => Promise<void>;
+
+  /** Lets cancel/archive also remove a task's worker containers (runtime: container). */
+  setContainerCleanup(fn: (taskId: string, actor: string, reason: string) => Promise<void>): void {
+    this.containerCleanup = fn;
+  }
+
   async createTaskWithWorktree(
     input: NewTask & { repoPath: string; repoName?: string; explicitSkills?: string[] },
     actor = "user",
@@ -98,6 +105,7 @@ export class TaskWorktreeCoordinator {
     opts: { actor: string; reason?: string; force?: boolean },
   ): Promise<Task> {
     const cancelled = this.taskService.cancel(taskId, opts);
+    await this.containerCleanup?.(taskId, opts.actor, opts.reason ?? "task cancelled");
     if (cancelled.worktreePath) {
       await this.worktrees.removeWorktree(repoPath, cancelled.worktreePath, { force: opts.force });
       this.events.append({
@@ -117,6 +125,7 @@ export class TaskWorktreeCoordinator {
     opts: { actor: string; reason?: string; force?: boolean },
   ): Promise<Task> {
     const archived = this.taskService.archive(taskId, opts);
+    await this.containerCleanup?.(taskId, opts.actor, opts.reason ?? "task archived");
     if (!archived.worktreePath) return archived;
 
     const existingWorktrees = await this.worktrees.listWorktrees(repoPath);

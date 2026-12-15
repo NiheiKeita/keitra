@@ -1,4 +1,4 @@
-import type { TaskStatus } from "./status.js";
+import type { TaskStatus, WaitingKind } from "./status.js";
 
 export type TaskPriority = "low" | "normal" | "high" | "urgent";
 
@@ -10,6 +10,8 @@ export interface Task {
   title: string;
   description: string;
   status: TaskStatus;
+  /** Set only while status is WAITING_USER. */
+  waitingKind: WaitingKind | null;
   priority: TaskPriority;
   agent: AgentKind;
   branchName: string | null;
@@ -31,7 +33,7 @@ export interface Message {
   id: number;
   taskId: string;
   sessionId: string | null;
-  role: "user" | "agent" | "secretary" | "system";
+  role: "user" | "agent" | "secretary" | "system" | "reviewer";
   content: string;
   createdAt: string;
 }

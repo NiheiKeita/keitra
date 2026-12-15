@@ -13,6 +13,10 @@ CREATE TABLE IF NOT EXISTS tasks (
   title TEXT NOT NULL,
   description TEXT NOT NULL DEFAULT '',
   status TEXT NOT NULL DEFAULT 'QUEUED',
+  waiting_kind TEXT,
+  -- The process that last moved the task; keitrad uses it to find tasks
+  -- whose runner died mid-way.
+  owner_pid INTEGER,
   priority TEXT NOT NULL DEFAULT 'normal',
   agent TEXT NOT NULL DEFAULT 'claude-code',
   branch_name TEXT,
@@ -117,5 +121,53 @@ CREATE TABLE IF NOT EXISTS approvals (
   request_json TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'pending',
   decided_at TEXT,
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+
+-- One row per worker container Keitra created for a task (runtime: container).
+CREATE TABLE IF NOT EXISTS containers (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  task_id TEXT NOT NULL REFERENCES tasks(id),
+  name TEXT NOT NULL,
+  image TEXT NOT NULL,
+  purpose TEXT NOT NULL DEFAULT 'worker',
+  status TEXT NOT NULL DEFAULT 'created',
+  base_commit TEXT,
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  removed_at TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_containers_task_id ON containers(task_id);
+
+-- Things Keitra does outside the machine on the user's behalf (push, PR).
+-- Proposed by the secretary; only a user action through the CLI or TUI can
+-- approve one. approved_hash pins the exact payload the user approved.
+CREATE TABLE IF NOT EXISTS outbound_actions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  task_id TEXT NOT NULL REFERENCES tasks(id),
+  kind TEXT NOT NULL,
+  payload_json TEXT NOT NULL,
+  payload_hash TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'proposed',
+  proposed_by TEXT NOT NULL,
+  approved_hash TEXT,
+  decided_by TEXT,
+  decided_at TEXT,
+  result_json TEXT,
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_outbound_actions_task ON outbound_actions(task_id, id);
+
+-- The user's conversation with the secretary. Not tied to one task;
+-- task_id is set when a line is about a particular task.
+CREATE TABLE IF NOT EXISTS secretary_messages (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  role TEXT NOT NULL,
+  content TEXT NOT NULL,
+  task_id TEXT REFERENCES tasks(id),
+  -- 1 while a secretary reply is still streaming in.
+  pending INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );

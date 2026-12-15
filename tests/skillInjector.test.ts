@@ -12,6 +12,7 @@ const baseTask: Task = {
   title: "Fix login bug",
   description: "SSO is broken",
   status: "QUEUED",
+  waitingKind: null,
   priority: "normal",
   agent: "claude-code",
   branchName: "keitra/task-1-fix-login-bug",

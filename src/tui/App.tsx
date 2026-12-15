@@ -1,9 +1,9 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Box, Text, useApp, useInput, useStdin, useStdout } from "ink";
-import { spawn } from "node:child_process";
-import { closeSync, existsSync, mkdirSync, openSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { startTaskRun } from "../runtime/taskLauncher.js";
+import { approveOutbound, declineOutbound, outboundDetailLines } from "../runtime/decisions.js";
+import { failTask } from "../runtime/flowFactory.js";
+import { daemonPaths, daemonRunning, sendDaemonRequest } from "../daemon/daemonClient.js";
 import type { KeitraCore } from "../core/keitraCore.js";
 import { usePolling } from "./hooks/usePolling.js";
 import { TaskListPane } from "./components/TaskListPane.js";
@@ -16,6 +16,9 @@ import {
 } from "./components/ConversationPane.js";
 import { InputBar } from "./components/InputBar.js";
 import { visibleTaskWindow } from "./taskWindow.js";
+import { orderTasksForCards, outboundLine, verificationLine } from "./taskCards.js";
+import type { OutboundActionRecord } from "../core/db/repositories/outboundActionRepository.js";
+import type { Approval } from "../core/db/repositories/approvalRepository.js";
 
 export interface AppProps {
   core: KeitraCore;
@@ -35,7 +38,6 @@ const INPUT_PANE_ROWS = 3;
 const ESC = String.fromCharCode(27);
 const SGR_MOUSE_PATTERN = new RegExp(`(?:${ESC})?\\[<(\\d+);(\\d+);(\\d+)([mM])`);
 const STRIPPED_SGR_MOUSE_PATTERN = /^\[<\d+;\d+;\d+[mM]$/;
-const PACKAGE_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
 type MouseAction = "left" | "wheel-up" | "wheel-down";
 
@@ -43,44 +45,6 @@ interface MouseEvent {
   x: number;
   y: number;
   action: MouseAction;
-}
-
-/**
- * `keitra tui` has no daemon process to talk to (that's out of scope for
- * this MVP — see README). Instead, submitting a request from the input bar
- * saves a task + user message, then spawns `keitra task:run` as a detached
- * child process and immediately forgets about it: closing the TUI does not
- * kill it, and its progress is visible the next time the TUI polls the DB.
- */
-function spawnTaskRunInBackground(
-  repoPath: string,
-  dataDir: string,
-  logsDir: string,
-  taskId: string,
-  request: string,
-): void {
-  const scriptPath = process.argv[1] ?? "";
-  const tsxBin = join(PACKAGE_ROOT, "node_modules", ".bin", "tsx");
-  const command = scriptPath.endsWith(".ts") && existsSync(tsxBin) ? tsxBin : process.execPath;
-  const args = [
-    scriptPath,
-    "task:run",
-    taskId,
-    "--request",
-    request,
-    "--repo-path",
-    repoPath,
-    "--data-dir",
-    dataDir,
-  ];
-  mkdirSync(logsDir, { recursive: true });
-  const logFd = openSync(join(logsDir, `task-run-${taskId}.log`), "a");
-  try {
-    const child = spawn(command, args, { detached: true, stdio: ["ignore", logFd, logFd] });
-    child.unref();
-  } finally {
-    closeSync(logFd);
-  }
 }
 
 function titleFromRequest(request: string): string {
@@ -116,6 +80,21 @@ function isMouseInputSequence(input: string): boolean {
   return input.startsWith(`${ESC}[<`) || STRIPPED_SGR_MOUSE_PATTERN.test(input);
 }
 
+/** The full text behind `v`: what a pending push/PR or tool call would do. */
+function decisionDetailLines(core: KeitraCore, outbound: OutboundActionRecord[], approvals: Approval[]): string[] {
+  const lines: string[] = [];
+  const action = [...outbound].reverse().find((a) => a.status === "proposed" || a.status === "approved") ?? outbound[outbound.length - 1];
+  if (action) lines.push(...outboundDetailLines(core, action.id));
+  for (const approval of approvals) {
+    const request = approval.request as { toolCall?: { title?: string; rawInput?: unknown } };
+    lines.push(
+      `ツール承認 #${approval.id}: ${request.toolCall?.title ?? "(unknown)"}`,
+      ...JSON.stringify(request.toolCall?.rawInput ?? {}, null, 2).split("\n"),
+    );
+  }
+  return lines.length ? lines : ["(承認を待っているものはありません)"];
+}
+
 export function App({ core, repoPath }: AppProps): React.JSX.Element {
   const { exit } = useApp();
   const { stdin } = useStdin();
@@ -127,16 +106,32 @@ export function App({ core, repoPath }: AppProps): React.JSX.Element {
   const [inputValue, setInputValue] = useState("");
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [conversationScrollOffset, setConversationScrollOffset] = useState(0);
+  const [showDetail, setShowDetail] = useState(false);
 
-  const tasks = usePolling(() => core.taskService.list(), POLL_INTERVAL_MS, {
+  const polledTasks = usePolling(() => core.taskService.list(), POLL_INTERVAL_MS, {
     version: core.dataVersion,
   });
-  const activeTaskId = isComposingNewTask ? null : selectedTaskId ?? tasks[tasks.length - 1]?.id ?? null;
+  // Card order: waiting for you on top. Navigation, clicks and the pane all use it.
+  const tasks = useMemo(() => orderTasksForCards(polledTasks), [polledTasks]);
+  const activeTaskId = isComposingNewTask ? null : selectedTaskId ?? tasks[0]?.id ?? null;
   const activeTask = tasks.find((t) => t.id === activeTaskId) ?? null;
   const tasksRef = useRef(tasks);
   const activeTaskRef = useRef(activeTask);
   const activeTaskIdRef = useRef(activeTaskId);
   const lastRKeyRef = useRef<{ taskId: string; pressedAt: number } | null>(null);
+
+  // With keitrad hosting the secretary, "new task" mode is a conversation with it.
+  const secretaryAvailable = usePolling(
+    () => isComposingNewTask && daemonRunning(daemonPaths(core.paths.dataDir)),
+    1000,
+    { key: isComposingNewTask ? "composing" : "" },
+  );
+  const chatMode = isComposingNewTask && secretaryAvailable;
+  const secretaryMessages = usePolling(
+    () => (chatMode ? core.secretaryMessages.recent(60) : []),
+    POLL_INTERVAL_MS,
+    { version: core.dataVersion, key: chatMode ? "secretary" : "" },
+  );
 
   const perTaskPolling = { version: core.dataVersion, key: activeTaskId ?? "" };
   // The conversation pane only ever shows the newest events, so don't load
@@ -156,14 +151,62 @@ export function App({ core, repoPath }: AppProps): React.JSX.Element {
     POLL_INTERVAL_MS,
     perTaskPolling,
   );
+  const decisions = usePolling(
+    () =>
+      activeTaskId
+        ? { outbound: core.outbound.listByTask(activeTaskId), approvals: core.approvals.listPending(activeTaskId) }
+        : { outbound: [], approvals: [] },
+    POLL_INTERVAL_MS,
+    perTaskPolling,
+  );
+  const verification = useMemo(() => {
+    const latest = [...events].reverse().find((e) => e.event === "VERIFICATION_RESULT");
+    return verificationLine(latest?.data ?? null);
+  }, [events]);
+  const outboundSummary = useMemo(() => outboundLine(decisions.outbound), [decisions]);
+  const detailLines = useMemo(
+    () => (showDetail && activeTaskId ? decisionDetailLines(core, decisions.outbound, decisions.approvals) : undefined),
+    [showDetail, activeTaskId, decisions],
+  );
+
+  /** a / d on a waiting card: the user's own approval of a push/PR or tool call. */
+  const decide = (approve: boolean): void => {
+    if (!activeTaskId) return;
+    const action = [...decisions.outbound]
+      .reverse()
+      .find((a) => a.status === "proposed" || (approve && a.status === "approved"));
+    if (action) {
+      if (!approve) {
+        try {
+          setStatusMessage(declineOutbound(core, action.id, "declined from TUI"));
+        } catch (err) {
+          setStatusMessage(err instanceof Error ? err.message : String(err));
+        }
+        return;
+      }
+      setStatusMessage("承認しました。pushとPR作成を実行しています");
+      approveOutbound(core, action.id).then(setStatusMessage, (err: unknown) =>
+        setStatusMessage(err instanceof Error ? err.message : String(err)),
+      );
+      return;
+    }
+    const tool = decisions.approvals[0];
+    if (tool) {
+      core.approvals.decide(tool.id, approve ? "granted" : "denied");
+      setStatusMessage(approve ? "ツールの実行を許可しました" : "ツールの実行を断りました");
+      return;
+    }
+    setStatusMessage("承認を待っているものはありません");
+  };
 
   tasksRef.current = tasks;
   activeTaskRef.current = activeTask;
   activeTaskIdRef.current = activeTaskId;
 
   useEffect(() => {
-    setConversationScrollOffset(0);
-  }, [activeTaskId, conversationTabIndex]);
+    // A conversation opens at its newest line; a proposal opens at its top.
+    setConversationScrollOffset(showDetail ? 9999 : 0);
+  }, [activeTaskId, conversationTabIndex, showDetail]);
 
   useEffect(() => {
     if (!stdout.isTTY || !stdin.isTTY) return;
@@ -189,7 +232,7 @@ export function App({ core, repoPath }: AppProps): React.JSX.Element {
 
       if (mouse.y < inputStartRow) {
         if (mouse.x > halfWidth) {
-          const clickedTask = visibleTaskWindow(tasksRef.current, activeTaskIdRef.current)[
+          const clickedTask = visibleTaskWindow(tasksRef.current, activeTaskIdRef.current, undefined, "head")[
             mouse.y - topPaneStartRow - TASK_LIST_FIRST_ROW + 1
           ];
           if (clickedTask) {
@@ -232,6 +275,15 @@ export function App({ core, repoPath }: AppProps): React.JSX.Element {
       }
       if (key.return) {
         const request = inputValue.trim();
+        if (request && chatMode) {
+          setInputValue("");
+          setStatusMessage("秘書に送りました");
+          void sendDaemonRequest(daemonPaths(core.paths.dataDir), { type: "chat", message: request }).then((reply) => {
+            if (!reply) setStatusMessage("keitradに届きませんでした。もう一度送ってください");
+            else if (!reply.ok) setStatusMessage(reply.error);
+          });
+          return;
+        }
         if (request) {
           const shouldContinueTask = Boolean(activeTask && !isComposingNewTask);
           const task =
@@ -259,28 +311,19 @@ export function App({ core, repoPath }: AppProps): React.JSX.Element {
           setSelectedTaskId(task.id);
           setIsComposingNewTask(false);
           setConversationTabIndex(0);
-          try {
-            spawnTaskRunInBackground(
-              repoPath,
-              core.paths.dataDir,
-              core.paths.logsDir,
-              task.id,
-              requestWithHistory(messages, request),
-            );
-            setStatusMessage(`${shouldContinueTask ? "Continued" : "Saved"} task ${task.id}`);
-          } catch (err) {
-            if (task.status === "QUEUED") {
-              core.taskService.transition(task.id, "ANALYZING", {
-                actor: "system",
-                reason: "background task runner failed to launch",
-              });
-            }
-            core.taskService.transition(task.id, "FAILED", {
-              actor: "system",
-              reason: err instanceof Error ? err.message : String(err),
-            });
-            setStatusMessage(`Failed to launch task ${task.id}`);
-          }
+          const label = `${shouldContinueTask ? "Continued" : "Saved"} task ${task.id}`;
+          setStatusMessage(label);
+          startTaskRun(
+            core,
+            repoPath,
+            task.id,
+            requestWithHistory(messages, request),
+            (message) => setStatusMessage(`${label} · ${message}`),
+            (err) => {
+              failTask(core, task.id, err instanceof Error ? err.message : String(err));
+              setStatusMessage(`Failed to launch task ${task.id}`);
+            },
+          );
         }
         setInputValue("");
         return;
@@ -327,7 +370,7 @@ export function App({ core, repoPath }: AppProps): React.JSX.Element {
         force: true,
       });
       const remainingTasks = tasks.filter((task) => task.id !== activeTaskId);
-      setSelectedTaskId(remainingTasks[remainingTasks.length - 1]?.id ?? null);
+      setSelectedTaskId(remainingTasks[0]?.id ?? null);
       setStatusMessage("Archived selected task");
       setFocus("tasks");
       return;
@@ -345,7 +388,7 @@ export function App({ core, repoPath }: AppProps): React.JSX.Element {
           force: true,
         });
         const remainingTasks = tasks.filter((task) => task.id !== activeTask.id);
-        setSelectedTaskId(remainingTasks[remainingTasks.length - 1]?.id ?? null);
+        setSelectedTaskId(remainingTasks[0]?.id ?? null);
         setStatusMessage("Archived selected task");
         setFocus("tasks");
         lastRKeyRef.current = null;
@@ -376,23 +419,30 @@ export function App({ core, repoPath }: AppProps): React.JSX.Element {
           reason: "manually restarted from TUI",
         });
       }
-      try {
-        spawnTaskRunInBackground(
-          repoPath,
-          core.paths.dataDir,
-          core.paths.logsDir,
-          activeTask.id,
-          request,
-        );
-        setStatusMessage(`Launched task ${activeTask.id} in background`);
-      } catch (err) {
-        core.taskService.transition(activeTask.id, "FAILED", {
-          actor: "system",
-          reason: err instanceof Error ? err.message : String(err),
-        });
-        setStatusMessage(`Failed to launch task ${activeTask.id}`);
-      }
+      const taskId = activeTask.id;
+      setStatusMessage(`Launched task ${taskId} in background`);
+      startTaskRun(
+        core,
+        repoPath,
+        taskId,
+        request,
+        (message) => setStatusMessage(message),
+        (err) => {
+          failTask(core, taskId, err instanceof Error ? err.message : String(err));
+          setStatusMessage(`Failed to launch task ${taskId}`);
+        },
+      );
       setFocus("tasks");
+      return;
+    }
+    if (input === "a" || input === "d") {
+      decide(input === "a");
+      setFocus("tasks");
+      return;
+    }
+    if (input === "v") {
+      setShowDetail((shown) => !shown);
+      setFocus("conversation");
       return;
     }
     if (input === "i") {
@@ -404,11 +454,12 @@ export function App({ core, repoPath }: AppProps): React.JSX.Element {
       setSelectedTaskId(null);
       setIsComposingNewTask(true);
       setInputValue("");
-      setStatusMessage("New task mode");
+      setStatusMessage("New task mode (keitradが動いていれば秘書との会話)");
       setFocus("input");
       return;
     }
     if (key.tab) {
+      setShowDetail(false);
       setConversationTabIndex((i) => (i + 1) % CONVERSATION_TABS.length);
       setFocus("conversation");
       return;
@@ -435,7 +486,9 @@ export function App({ core, repoPath }: AppProps): React.JSX.Element {
     <Box flexDirection="column">
       <Box>
         <ConversationPane
-          tab={CONVERSATION_TABS[conversationTabIndex]!}
+          tab={showDetail ? "detail" : chatMode ? "secretary" : CONVERSATION_TABS[conversationTabIndex]!}
+          secretaryMessages={secretaryMessages}
+          detailLines={detailLines}
           messages={messages}
           events={events}
           focused={focus === "conversation"}
@@ -444,12 +497,12 @@ export function App({ core, repoPath }: AppProps): React.JSX.Element {
         <TaskListPane tasks={tasks} selectedTaskId={activeTaskId} focused={focus === "tasks"} />
       </Box>
       <Box>
-        <TaskDetailPane task={activeTask} />
+        <TaskDetailPane task={activeTask} verification={verification} outbound={outboundSummary} />
         <AgentListPane sessions={sessions} />
       </Box>
       <InputBar value={inputValue} focused={focus === "input"} statusMessage={statusMessage} />
       <Text dimColor>
-        Enter: type/send · n: new task · r: rerun · rr/x: archive · wheel/PageUp/PageDown: scroll · q: quit
+        Enter: type/send · a/d: 承認/見送り · v: 内容 · n: new task · r: rerun · rr/x: archive · q: quit
       </Text>
     </Box>
   );

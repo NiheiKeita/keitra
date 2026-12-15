@@ -48,7 +48,11 @@ export class ApprovalService {
     this.timeoutMs = options.timeoutMs ?? 10 * 60 * 1000;
   }
 
-  async handle(taskId: string, request: PermissionRequest): Promise<PermissionDecision> {
+  async handle(
+    taskId: string,
+    request: PermissionRequest,
+    opts: { runtime?: "host" | "container" } = {},
+  ): Promise<PermissionDecision> {
     const command = request.toolCall?.rawInput?.command;
     if (command) {
       const denylistMatch = checkCommandDenylist(command, this.commandDenylist);
@@ -67,13 +71,18 @@ export class ApprovalService {
       }
     }
 
-    const decision = decideApproval(request, this.autoApprovePatterns);
+    const decision = decideApproval(request, this.autoApprovePatterns, opts);
     const approval = this.approvals.create(taskId, request as Record<string, unknown>);
     this.events.append({
       event: "APPROVAL_REQUESTED",
       taskId,
       actor: "policy",
-      data: { approvalId: approval.id, title: request.toolCall?.title, auto: decision === "auto_approve" },
+      data: {
+        approvalId: approval.id,
+        title: request.toolCall?.title,
+        auto: decision === "auto_approve",
+        runtime: opts.runtime ?? "host",
+      },
     });
 
     if (decision === "auto_approve") {
@@ -89,6 +98,7 @@ export class ApprovalService {
 
     this.taskService.transition(taskId, "WAITING_USER", {
       actor: "policy",
+      waitingKind: "approval",
       reason: `approval required: ${request.toolCall?.title ?? "tool call"}`,
     });
     this.notifier.notify(

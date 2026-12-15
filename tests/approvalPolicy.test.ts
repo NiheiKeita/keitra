@@ -64,3 +64,36 @@ describe("pickAllowOption / pickRejectOption", () => {
     expect(pickRejectOption(req)).toBeNull();
   });
 });
+
+describe("decideApproval in a worker container", () => {
+  const options = [{ kind: "allow_once", optionId: "allow" }];
+
+  it("auto-approves edits and arbitrary commands inside the container", () => {
+    expect(
+      decideApproval(
+        { options, toolCall: { toolCallId: "1", rawInput: { command: "npm test" } } },
+        undefined,
+        { runtime: "container" },
+      ),
+    ).toBe("auto_approve");
+    expect(
+      decideApproval({ options, toolCall: { toolCallId: "2", title: "Edit src/a.ts" } }, undefined, {
+        runtime: "container",
+      }),
+    ).toBe("auto_approve");
+  });
+
+  it("still asks for MCP tool calls, which can reach outside the container", () => {
+    expect(
+      decideApproval({ options, toolCall: { toolCallId: "3", title: "mcp__github__create_issue" } }, undefined, {
+        runtime: "container",
+      }),
+    ).toBe("needs_approval");
+  });
+
+  it("keeps the host policy unchanged", () => {
+    expect(
+      decideApproval({ options, toolCall: { toolCallId: "4", rawInput: { command: "npm test" } } }),
+    ).toBe("needs_approval");
+  });
+});

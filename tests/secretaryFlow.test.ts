@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -12,7 +12,15 @@ import { SessionRepository } from "../src/core/db/repositories/sessionRepository
 import { TaskService } from "../src/core/tasks/taskService.js";
 import { MessageService } from "../src/core/tasks/messageService.js";
 import { TaskWorktreeCoordinator } from "../src/core/git/taskWorktreeCoordinator.js";
-import { SecretaryFlow } from "../src/core/secretary/secretaryFlow.js";
+import {
+  ContainerModeUnavailableError,
+  SecretaryFlow,
+  type ContainerModeDeps,
+} from "../src/core/secretary/secretaryFlow.js";
+import type { TaskContainerCoordinator } from "../src/core/container/taskContainerCoordinator.js";
+import type { ContainerVerifier, VerificationReport } from "../src/core/container/containerVerifier.js";
+import { ReviewService } from "../src/core/review/reviewService.js";
+import type { Reviewer } from "../src/core/review/reviewers.js";
 import { defaultConfig } from "../src/core/config/configLoader.js";
 import { ApprovalRepository } from "../src/core/db/repositories/approvalRepository.js";
 import { CommandRepository } from "../src/core/db/repositories/commandRepository.js";
@@ -46,11 +54,17 @@ class ScriptedAdapter implements AgentAdapter {
     return { protocolVersion: 1, agentName: this.name };
   }
 
-  async newSession(_opts: SessionOptions): Promise<{ sessionId: string }> {
+  sessionCwds: string[] = [];
+
+  async newSession(opts: SessionOptions): Promise<{ sessionId: string }> {
+    this.sessionCwds.push(opts.cwd);
     return { sessionId: `${this.name}-session` };
   }
 
-  async prompt(_sessionId: string, _message: string): Promise<PromptResult> {
+  prompts: string[] = [];
+
+  async prompt(_sessionId: string, message: string): Promise<PromptResult> {
+    this.prompts.push(message);
     const text = this.responses[this.promptCount] ?? "";
     this.promptCount++;
     this.handler?.({ sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
@@ -105,7 +119,10 @@ describe("SecretaryFlow", () => {
     rmSync(dataDir, { recursive: true, force: true });
   });
 
-  function buildFlow(configOverrides: Partial<ReturnType<typeof defaultConfig>> = {}) {
+  function buildFlow(
+    configOverrides: Partial<ReturnType<typeof defaultConfig>> = {},
+    containerMode?: (tasks: TaskRepository) => ContainerModeDeps,
+  ) {
     const tasks = new TaskRepository(db);
     const taskService = new TaskService(tasks, events);
     const messageService = new MessageService(messages, events);
@@ -146,8 +163,184 @@ describe("SecretaryFlow", () => {
       approvalService,
       completionCoordinator,
       new ConcurrencyGate(sessions, config),
+      containerMode?.(tasks),
     );
   }
+
+  function useContainerRuntime(): void {
+    mkdirSync(join(repoPath, ".keitra"), { recursive: true });
+    writeFileSync(join(repoPath, ".keitra", "repository.yaml"), "runtime: container\n");
+  }
+
+  function verified(passed: boolean | null, output = ""): VerificationReport {
+    return {
+      kind: "verified",
+      ref: "refs/keitra/incoming/x",
+      baseCommit: "a".repeat(40),
+      headCommit: "b".repeat(40),
+      commitCount: 1,
+      changedFiles: ["src/auth.ts"],
+      forbiddenFilesChanged: [],
+      diff: "diff --git a/src/auth.ts b/src/auth.ts\n+fixed\n",
+      test: passed === null ? null : { command: "npm test", passed, exitCode: passed ? 0 : 1, outputTail: output },
+    };
+  }
+
+  function containerFlow(reports: VerificationReport[], reviewers: Reviewer[] = []) {
+    const prepared: string[] = [];
+    const containerNames: string[] = [];
+    const workers: ScriptedAdapter[] = [];
+    let verifications = 0;
+    const flow = buildFlow({}, (tasks) => ({
+      coordinator: {
+        prepareTaskInContainer: async (task: { id: string }) => {
+          prepared.push(task.id);
+          return tasks.updateWorktree(task.id, `keitra/${task.id}`, null);
+        },
+      } as unknown as TaskContainerCoordinator,
+      verifier: {
+        verify: async () => reports[Math.min(verifications++, reports.length - 1)]!,
+      } as unknown as ContainerVerifier,
+      reviewService: new ReviewService(events, new MessageService(messages, events)),
+      resolveReviewers: (names: string[]) =>
+        names.map((n) => {
+          const found = reviewers.find((r) => r.name === n);
+          if (!found) throw new Error(`unknown reviewer "${n}"`);
+          return found;
+        }),
+      workerAdapterFactory: (name: string) => {
+        containerNames.push(name);
+        const worker = new ScriptedAdapter("claude-code", ["Done.", "Fixed it.", "Tried again."]);
+        workers.push(worker);
+        return worker;
+      },
+    }));
+    return { flow, prepared, containerNames, workers, verifications: () => verifications };
+  }
+
+  function scriptedReviewer(name: string, answers: string[]): Reviewer & { prompts: string[] } {
+    const prompts: string[] = [];
+    return {
+      name,
+      prompts,
+      review: async (prompt: string) => {
+        prompts.push(prompt);
+        return answers[Math.min(prompts.length - 1, answers.length - 1)]!;
+      },
+    };
+  }
+
+  it("sends must-fix review findings back to the worker and reviews again", async () => {
+    useContainerRuntime();
+    const copilot = scriptedReviewer("copilot", [
+      JSON.stringify({
+        verdict: "changes_requested",
+        summary: "null check missing",
+        comments: [{ file: "src/auth.ts", line: 3, severity: "must", message: "token can be null" }],
+      }),
+      JSON.stringify({ verdict: "approve", summary: "ok", comments: [] }),
+    ]);
+    const { flow, workers } = containerFlow([verified(true)], [copilot]);
+    const result = await flow.ask("please fix the login bug", {
+      repoPath,
+      repositoryId: "repo-1",
+      reviewers: ["copilot"],
+    });
+    if (result.queued) throw new Error("expected the task to run immediately");
+
+    expect(copilot.prompts).toHaveLength(2);
+    expect(copilot.prompts[0]).toContain("+fixed");
+    expect(workers[0]!.prompts).toHaveLength(2);
+    expect(workers[0]!.prompts[1]).toContain("copilot: [must] src/auth.ts:3: token can be null");
+    expect(result.task.status).toBe("DONE");
+    const reviewerMessages = messages.listByTaskId(result.task.id).filter((m) => m.role === "reviewer");
+    expect(reviewerMessages).toHaveLength(2);
+  });
+
+  it("does not let a reviewer that fails to run sink a verified task", async () => {
+    useContainerRuntime();
+    const broken: Reviewer = {
+      name: "gemini",
+      review: async () => {
+        throw new Error("gemini: command not found");
+      },
+    };
+    const { flow, workers } = containerFlow([verified(true)], [broken]);
+    const result = await flow.ask("please fix the login bug", {
+      repoPath,
+      repositoryId: "repo-1",
+      reviewers: ["gemini"],
+    });
+    if (result.queued) throw new Error("expected the task to run immediately");
+    expect(workers[0]!.prompts).toHaveLength(1);
+    expect(result.task.status).toBe("DONE");
+  });
+
+  it("refuses an unknown reviewer before the worker starts", async () => {
+    useContainerRuntime();
+    const { flow, workers } = containerFlow([verified(true)]);
+    await expect(
+      flow.ask("please fix the login bug", { repoPath, repositoryId: "repo-1", reviewers: ["nobody"] }),
+    ).rejects.toThrow(/unknown reviewer/);
+    expect(workers).toHaveLength(0);
+  });
+
+  it("retries with the test log when the outer check fails, then finishes when it passes", async () => {
+    useContainerRuntime();
+    const { flow, workers } = containerFlow([verified(false, "AssertionError: expected 2"), verified(true)]);
+    const result = await flow.ask("please fix the login bug", { repoPath, repositoryId: "repo-1" });
+    if (result.queued) throw new Error("expected the task to run immediately");
+
+    expect(workers).toHaveLength(1);
+    expect(workers[0]!.prompts).toHaveLength(2);
+    expect(workers[0]!.prompts[1]).toContain("AssertionError: expected 2");
+    expect(result.task.status).toBe("DONE");
+    const retries = events.listByTaskId(result.task.id).filter((e) => e.event === "AUTO_RETRY_STARTED");
+    expect(retries).toHaveLength(1);
+  });
+
+  it("stops retrying after max_attempts and fails the task", async () => {
+    useContainerRuntime();
+    const { flow, workers, verifications } = containerFlow([verified(false, "still broken")]);
+    const result = await flow.ask("please fix the login bug", { repoPath, repositoryId: "repo-1" });
+    if (result.queued) throw new Error("expected the task to run immediately");
+
+    expect(workers[0]!.prompts).toHaveLength(3);
+    expect(verifications()).toBe(3);
+    expect(result.task.status).toBe("FAILED");
+  });
+
+  it("does not retry a result the worker cannot fix by itself", async () => {
+    useContainerRuntime();
+    const { flow, workers } = containerFlow([{ kind: "rejected", reason: "bundle too large" }]);
+    const result = await flow.ask("please fix the login bug", { repoPath, repositoryId: "repo-1" });
+    if (result.queued) throw new Error("expected the task to run immediately");
+    expect(workers[0]!.prompts).toHaveLength(1);
+    expect(result.task.status).toBe("FAILED");
+  });
+
+  it("runs the worker inside the task container when the repository sets runtime: container", async () => {
+    useContainerRuntime();
+    const { flow, prepared, containerNames, workers } = containerFlow([verified(null)]);
+
+    const result = await flow.ask("please fix the login bug", { repoPath, repositoryId: "repo-1" });
+    if (result.queued) throw new Error("expected the task to run immediately");
+
+    expect(prepared).toEqual([result.task.id]);
+    expect(containerNames).toEqual([`keitra-task-${result.task.id}`]);
+    expect(workers[0]!.sessionCwds).toEqual(["/workspace"]);
+    expect(result.task.status).toBe("DONE");
+    const eventTypes = events.listByTaskId(result.task.id).map((e) => e.event);
+    expect(eventTypes).not.toContain("WORKTREE_CREATED");
+  });
+
+  it("refuses runtime: container when container mode is not wired in", async () => {
+    useContainerRuntime();
+    const flow = buildFlow();
+    await expect(
+      flow.ask("please fix the login bug", { repoPath, repositoryId: "repo-1" }),
+    ).rejects.toBeInstanceOf(ContainerModeUnavailableError);
+  });
 
   it("creates a task, advances it to WORKING, and runs the worker without FK errors", async () => {
     const flow = buildFlow();

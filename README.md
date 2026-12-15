@@ -20,12 +20,14 @@ keitra init            # one-time setup: creates ~/.keitra/{keitra.db,config.yam
 keitra doctor           # sanity-checks Node version, `claude` CLI, DB
 
 cd /path/to/your/repo
-keitra                  # launches the interactive TUI
+keitra                  # talk to the secretary, like typing `claude`
+keitra tui              # the card view of every task
 keitra ask "Fix the off-by-one bug in the pagination code"
 ```
 
-Running `keitra` with no subcommand opens the interactive TUI. `keitra ask`
-does the same workflow in one shot from the shell: the secretary plans the
+Running `keitra` with no subcommand opens the conversation with the secretary
+(starting keitrad in the background if it isn't running). `keitra ask`
+does a single task in one shot from the shell: the secretary plans the
 task, a branch + git worktree are created, applicable skills are attached,
 the working agent (Claude Code by default) runs in that isolated worktree,
 and the task is marked DONE/FAILED/WAITING_USER based on real completion
@@ -50,8 +52,19 @@ checks — not just "the agent stopped talking".
 | `keitra approval:list <taskId>` | List a task's pending approvals |
 | `keitra approval:grant <approvalId>` / `approval:deny` | Resolve a pending approval from another terminal |
 | `keitra queue:process` | Resume tasks queued because agent capacity was full |
-| `keitra` / `keitra tui` | Launch the interactive terminal UI |
+| `keitra` | Talk to the secretary (starts keitrad if needed) |
+| `keitra tui` | Launch the card view of every task |
+| `keitra calendar:add <outlook\|google\|icloud> [url]` | Add a published calendar's ICS address to the config and check it can be read |
+| `keitra calendar:check [--hours n]` | Read the configured calendars and list what's coming up |
 | `keitra agent:test "<message>"` | Low-level: one raw round-trip to Claude Code over ACP |
+| `keitra init --repo <path> [--runtime host\|container]` | Write `.keitra/repository.yaml` for a repo (suggests `container` when Docker answers) |
+| `keitra daemon start` / `daemon stop` / `daemon status` | Start / stop / inspect keitrad, the background process |
+| `keitra chat "<message>"` | Talk to the secretary (needs keitrad); with no message, show the recent conversation |
+| `keitra task:diff <id> [--stat]` | Show a container task's verified changes |
+| `keitra task:checkout <id> [-b <branch>]` | Create a local branch from the verified result (doesn't switch to it) |
+| `keitra outbound:list [taskId]` / `outbound:show <id>` | List / show proposed pushes and PRs |
+| `keitra outbound:approve <id>` / `outbound:deny <id>` | Approve and run / decline a proposed push and PR |
+| `keitra container:test "<message>"` | Low-level: one round-trip to the agent inside a worker container |
 
 Every command accepts `--data-dir <path>` (default `~/.keitra`) and most
 accept `--repo-path <path>` (default: current directory). Run
@@ -61,6 +74,129 @@ Repository-specific settings — which skills apply by default, which test
 command gates completion, which paths are off-limits — live in
 `<repo>/.keitra/repository.yaml`; see the Phase 4/5/7 sections below for the
 format.
+
+## Secretary mode (develop in containers, verify outside, publish to GitHub)
+
+You talk to one secretary. Workers develop in a Docker container per task, Keitra verifies the
+result from the outside, and only after your approval does it push and open a pull request.
+
+```bash
+docker build -t keitra/worker:latest docker/worker   # worker image (once)
+cd /path/to/your/repo
+keitra init --repo .        # runtime: container when Docker answers
+keitra                      # talk to the secretary; keitrad starts in the background
+```
+
+In that screen you just type:
+
+- **Several requests at once:** "fix the login validation, and add tests for the date helper" becomes
+  two tasks, each in its own container, running side by side (up to `max_running_agents`; the rest
+  wait their turn).
+- **"How's it going?":** the secretary answers for every task at once: what's running, what waits on
+  you, what finished or failed.
+- **When something finishes:** the secretary tells you in the conversation, and a desktop
+  notification pops up (macOS, or Linux with `notify-send`; `desktop_notifications: false` turns it off).
+- **Your schedule:** with a calendar set up (below), it says "the standup starts in 10 minutes".
+- **Approvals:** what waits on you stays above the input line. `/show 3` to read a push/PR proposal,
+  `/approve 3` to push and open the PR, `/deny 3` to decline. `/status` shows everything at once
+  without waiting for the secretary; also `/tasks`, `/clear`, `/tui`, `/help`, `/exit`.
+- **Input:** Tab completes commands, ↑↓ history, ←→ and Ctrl+A/E move, Ctrl+W/U delete, a trailing
+  `\` before Enter adds a line. Work in flight and the next calendar event stay at the bottom.
+
+Closing the screen leaves the secretary and the tasks running; `keitra daemon stop` stops them.
+
+How it flows:
+
+1. **Secretary:** takes the conversation and creates tasks with Keitra's tools. It can only call
+   `keitra_` tools: it can't edit files or run commands, and there is no tool that approves anything.
+2. **Development:** a worker commits inside the task's container. Code goes in as a bundle; the
+   container never gets GitHub credentials or a git remote, only model auth (`CLAUDE_CODE_OAUTH_TOKEN`).
+3. **Verification:** the result comes out as a bundle into `refs/keitra/incoming/<task id>`, and
+   `test_command` is re-run in a separate container with no network, along with the forbidden-path
+   check. Failing tests go back to the worker with the log (`auto_retry`).
+4. **Review:** the agents in `review.reviewers` review the diff; blocking findings go back to the worker.
+5. **GitHub:** the push and PR are prepared as a proposal and the card shows "waiting for approval".
+   Only `/approve <id>` typed in the conversation screen, `a` in the TUI (`v` to read it, `d` to
+   decline) or `keitra outbound:approve <id>` makes Keitra push and open a draft PR. Saying "go ahead"
+   to the secretary is not an approval.
+
+keitrad tells the secretary when a task finishes or needs you, and the secretary reports briefly.
+Without keitrad, the TUI and `task:run` work as before.
+
+Example `.keitra/repository.yaml`:
+
+```yaml
+runtime: container
+test_command: npm test
+container:
+  setup_command: npm ci
+auto_retry:
+  max_attempts: 2          # retry up to twice when verification fails (0 turns it off)
+review:
+  reviewers: [codex, copilot]   # claude-code / codex / copilot / gemini / your own
+  block_on: must
+publish:
+  mode: propose_pr         # none keeps results local
+  draft: true
+```
+
+Custom reviewer CLIs can only be defined in `~/.keitra/config.yaml` (a repository's config can't
+name a host command):
+
+```yaml
+reviewers:
+  my-reviewer:
+    command: my-review-cli
+    args: ["--prompt", "{prompt}"]
+```
+
+### Calendar
+
+#### Outlook
+
+1. Open Outlook on the web (outlook.office.com or outlook.live.com), then the gear > **Calendar** > **Shared calendars**.
+2. Under **Publish a calendar**, pick the calendar and **Can view titles and locations** or **Can view all details**,
+   then **Publish**. With "Can view when I'm busy" every event just says Busy, so the secretary can't say what's next.
+3. Copy the **ICS** link (not the HTML one).
+4. Run this and paste the address when asked. Leaving it off the command line keeps it out of your shell history.
+
+   ```sh
+   keitra calendar:add outlook
+   ```
+
+   If it can be read, you see how many events are in the next 7 days and what's next, and it's saved to
+   `~/.keitra/config.yaml`. If not, nothing is saved. If keitrad is running, restart it (`keitra daemon stop`, then `keitra`).
+
+Work accounts may have calendar publishing turned off by an admin. Outlook's Windows time zone names
+("Tokyo Standard Time") are understood. Changes in Outlook can take a while to show up in the ICS feed.
+
+#### Other calendars, or several at once
+
+`keitra calendar:add google` and `keitra calendar:add icloud` work the same way; run it as many times as you like and
+all events are read together. For an ICS file or a command, edit `~/.keitra/config.yaml` and check with `keitra calendar:check`:
+
+```yaml
+calendar:
+  remind_minutes_before: 10
+  sources:
+    - type: outlook    # added with keitra calendar:add outlook (above)
+      url: https://outlook.office365.com/owa/calendar/.../calendar.ics
+    - type: google     # Settings > your calendar > "Secret address in iCal format"
+      url: https://calendar.google.com/calendar/ical/.../basic.ics
+    - type: icloud     # Calendar > share > Public Calendar (webcal:// is fine)
+      url: webcal://p01-caldav.icloud.com/published/2/...
+    - type: ics        # any .ics file or URL
+      path: ~/calendars/work.ics
+    - type: command    # anything that prints [{"title","start","end","all_day","location"}] as JSON
+      command: /usr/local/bin/my-calendar-export
+      args: ["{from}", "{to}"]
+```
+
+These addresses work like passwords: keep them in `~/.keitra/config.yaml` only. The secretary sees
+event titles and times, never the addresses. Recurring events, time zones and all-day events are
+handled; calendars are re-read every `refresh_minutes` (5 by default).
+
+The design is described in [docs/duet-architecture.ja.md](./docs/duet-architecture.ja.md) (Japanese).
 
 ## Development
 

@@ -68,6 +68,19 @@ export class EventRepository {
   }
 
   /** The newest `limit` events for a task, oldest first. */
+  /** Events of any task after `afterId`, oldest first; keitrad's notification cursor. */
+  listSince(afterId: number, limit = 200): TaskEvent[] {
+    const rows = this.db
+      .prepare(`SELECT * FROM task_events WHERE id > ? ORDER BY id ASC LIMIT ?`)
+      .all(afterId, limit) as TaskEventRow[];
+    return rows.map(toTaskEvent);
+  }
+
+  latestId(): number {
+    const row = this.db.prepare(`SELECT MAX(id) AS id FROM task_events`).get() as { id: number | null };
+    return row.id ?? 0;
+  }
+
   listRecentByTaskId(taskId: string, limit: number): TaskEvent[] {
     const rows = this.listRecentByTaskIdStmt.all(taskId, limit) as TaskEventRow[];
     return rows.map(toTaskEvent);
