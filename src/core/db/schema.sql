@@ -119,3 +119,18 @@ CREATE TABLE IF NOT EXISTS approvals (
   decided_at TEXT,
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
+
+-- One row per worker container Keitra created for a task (runtime: container).
+CREATE TABLE IF NOT EXISTS containers (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  task_id TEXT NOT NULL REFERENCES tasks(id),
+  name TEXT NOT NULL,
+  image TEXT NOT NULL,
+  purpose TEXT NOT NULL DEFAULT 'worker',
+  status TEXT NOT NULL DEFAULT 'created',
+  base_commit TEXT,
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  removed_at TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_containers_task_id ON containers(task_id);

@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -12,7 +12,12 @@ import { SessionRepository } from "../src/core/db/repositories/sessionRepository
 import { TaskService } from "../src/core/tasks/taskService.js";
 import { MessageService } from "../src/core/tasks/messageService.js";
 import { TaskWorktreeCoordinator } from "../src/core/git/taskWorktreeCoordinator.js";
-import { SecretaryFlow } from "../src/core/secretary/secretaryFlow.js";
+import {
+  ContainerModeUnavailableError,
+  SecretaryFlow,
+  type ContainerModeDeps,
+} from "../src/core/secretary/secretaryFlow.js";
+import type { TaskContainerCoordinator } from "../src/core/container/taskContainerCoordinator.js";
 import { defaultConfig } from "../src/core/config/configLoader.js";
 import { ApprovalRepository } from "../src/core/db/repositories/approvalRepository.js";
 import { CommandRepository } from "../src/core/db/repositories/commandRepository.js";
@@ -46,7 +51,10 @@ class ScriptedAdapter implements AgentAdapter {
     return { protocolVersion: 1, agentName: this.name };
   }
 
-  async newSession(_opts: SessionOptions): Promise<{ sessionId: string }> {
+  sessionCwds: string[] = [];
+
+  async newSession(opts: SessionOptions): Promise<{ sessionId: string }> {
+    this.sessionCwds.push(opts.cwd);
     return { sessionId: `${this.name}-session` };
   }
 
@@ -105,7 +113,10 @@ describe("SecretaryFlow", () => {
     rmSync(dataDir, { recursive: true, force: true });
   });
 
-  function buildFlow(configOverrides: Partial<ReturnType<typeof defaultConfig>> = {}) {
+  function buildFlow(
+    configOverrides: Partial<ReturnType<typeof defaultConfig>> = {},
+    containerMode?: (tasks: TaskRepository) => ContainerModeDeps,
+  ) {
     const tasks = new TaskRepository(db);
     const taskService = new TaskService(tasks, events);
     const messageService = new MessageService(messages, events);
@@ -146,8 +157,52 @@ describe("SecretaryFlow", () => {
       approvalService,
       completionCoordinator,
       new ConcurrencyGate(sessions, config),
+      containerMode?.(tasks),
     );
   }
+
+  function useContainerRuntime(): void {
+    mkdirSync(join(repoPath, ".keitra"), { recursive: true });
+    writeFileSync(join(repoPath, ".keitra", "repository.yaml"), "runtime: container\n");
+  }
+
+  it("runs the worker inside the task container when the repository sets runtime: container", async () => {
+    useContainerRuntime();
+    const prepared: string[] = [];
+    const containerNames: string[] = [];
+    const workers: ScriptedAdapter[] = [];
+    const flow = buildFlow({}, (tasks) => ({
+      coordinator: {
+        prepareTaskInContainer: async (task: { id: string }) => {
+          prepared.push(task.id);
+          return tasks.updateWorktree(task.id, `keitra/${task.id}`, null);
+        },
+      } as unknown as TaskContainerCoordinator,
+      workerAdapterFactory: (name: string) => {
+        containerNames.push(name);
+        const worker = new ScriptedAdapter("claude-code", ["Done inside the container."]);
+        workers.push(worker);
+        return worker;
+      },
+    }));
+
+    const result = await flow.ask("please fix the login bug", { repoPath, repositoryId: "repo-1" });
+    if (result.queued) throw new Error("expected the task to run immediately");
+
+    expect(prepared).toEqual([result.task.id]);
+    expect(containerNames).toEqual([`keitra-task-${result.task.id}`]);
+    expect(workers[0]!.sessionCwds).toEqual(["/workspace"]);
+    const eventTypes = events.listByTaskId(result.task.id).map((e) => e.event);
+    expect(eventTypes).not.toContain("WORKTREE_CREATED");
+  });
+
+  it("refuses runtime: container when container mode is not wired in", async () => {
+    useContainerRuntime();
+    const flow = buildFlow();
+    await expect(
+      flow.ask("please fix the login bug", { repoPath, repositoryId: "repo-1" }),
+    ).rejects.toBeInstanceOf(ContainerModeUnavailableError);
+  });
 
   it("creates a task, advances it to WORKING, and runs the worker without FK errors", async () => {
     const flow = buildFlow();

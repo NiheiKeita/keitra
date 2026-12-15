@@ -15,12 +15,18 @@ import { MessageService } from "./tasks/messageService.js";
 import { TaskWorktreeCoordinator } from "./git/taskWorktreeCoordinator.js";
 import { SkillService } from "./skills/skillService.js";
 import { ConcurrencyGate } from "./concurrency/concurrencyGate.js";
+import { ContainerRepository } from "./db/repositories/containerRepository.js";
+import { ContainerRuntime } from "./container/containerRuntime.js";
+import { WorkspaceExchange } from "./container/workspaceExchange.js";
+import { TaskContainerCoordinator } from "./container/taskContainerCoordinator.js";
 
 export interface KeitraPaths {
   dataDir: string;
   dbPath: string;
   configPath: string;
   logsDir: string;
+  /** Per-task in/out directories shared with worker containers. */
+  exchangeDir: string;
 }
 
 export function resolvePaths(dataDir: string = join(homedir(), ".keitra")): KeitraPaths {
@@ -29,6 +35,7 @@ export function resolvePaths(dataDir: string = join(homedir(), ".keitra")): Keit
     dbPath: join(dataDir, "keitra.db"),
     configPath: join(dataDir, "config.yaml"),
     logsDir: join(dataDir, "logs"),
+    exchangeDir: join(dataDir, "exchange"),
   };
 }
 
@@ -49,6 +56,10 @@ export class KeitraCore {
   readonly taskWorktrees: TaskWorktreeCoordinator;
   readonly skillService: SkillService;
   readonly concurrencyGate: ConcurrencyGate;
+  readonly containers: ContainerRepository;
+  readonly containerRuntime: ContainerRuntime;
+  readonly workspaceExchange: WorkspaceExchange;
+  readonly taskContainers: TaskContainerCoordinator;
   /** Changes whenever the DB may have changed; see createDataVersionReader. */
   readonly dataVersion: () => string;
 
@@ -83,6 +94,26 @@ export class KeitraCore {
       this.skillService,
       skillsDir,
     );
+    this.containers = new ContainerRepository(db);
+    this.containerRuntime = new ContainerRuntime();
+    this.workspaceExchange = new WorkspaceExchange(this.containerRuntime, paths.exchangeDir);
+    this.taskContainers = new TaskContainerCoordinator(
+      this.taskService,
+      this.tasks,
+      this.events,
+      this.containers,
+      this.containerRuntime,
+      this.workspaceExchange,
+      config,
+      this.skillService,
+      skillsDir,
+    );
+    // Only touch Docker when the task actually had a container.
+    this.taskWorktrees.setContainerCleanup(async (taskId, actor, reason) => {
+      if (this.containers.listActive().some((c) => c.taskId === taskId)) {
+        await this.taskContainers.cleanup(taskId, actor, reason);
+      }
+    });
   }
 
   static init(dataDir?: string, skillsDir?: string): KeitraCore {

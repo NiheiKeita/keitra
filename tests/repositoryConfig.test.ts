@@ -23,6 +23,8 @@ describe("loadRepositoryConfig", () => {
       path_rules: [],
       test_command: null,
       forbidden_paths: [],
+      runtime: "host",
+      container: { image: null, setup_command: null, network: "default", memory: null, cpus: null },
     });
   });
 
@@ -42,5 +44,24 @@ describe("loadRepositoryConfig", () => {
     expect(config.base_branch).toBe("develop");
     expect(config.default_skills).toEqual(["ts-style"]);
     expect(config.path_rules).toEqual([{ pattern: "src/**", skills: ["strict-types"] }]);
+  });
+
+  it("defaults to the host runtime", () => {
+    const config = loadRepositoryConfig(repoPath);
+    expect(config.runtime).toBe("host");
+    expect(config.container.network).toBe("default");
+  });
+
+  it("loads the container runtime settings", () => {
+    mkdirSync(join(repoPath, ".keitra"), { recursive: true });
+    writeFileSync(
+      join(repoPath, ".keitra", "repository.yaml"),
+      ["runtime: container", "container:", "  setup_command: npm ci", "  network: none"].join("\n"),
+    );
+    const config = loadRepositoryConfig(repoPath);
+    expect(config.runtime).toBe("container");
+    expect(config.container.setup_command).toBe("npm ci");
+    expect(config.container.network).toBe("none");
+    expect(config.container.image).toBeNull();
   });
 });

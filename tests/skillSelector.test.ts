@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { selectSkills } from "../src/core/skills/skillSelector.js";
+import { defaultRepositoryConfig } from "../src/core/config/repositoryConfig.js";
 
 describe("selectSkills", () => {
   it("includes explicit, repository default, and path_rule matches without duplicates", () => {
     const result = selectSkills({
       explicit: ["explicit-skill"],
       repositoryConfig: {
+        ...defaultRepositoryConfig(),
         base_branch: "main",
         default_skills: ["explicit-skill", "repo-default-skill"],
         path_rules: [{ pattern: "src/**/*.ts", skills: ["ts-style", "explicit-skill"] }],
@@ -30,6 +32,7 @@ describe("selectSkills", () => {
   it("does not apply path_rules when no changed file matches", () => {
     const result = selectSkills({
       repositoryConfig: {
+        ...defaultRepositoryConfig(),
         base_branch: "main",
         default_skills: [],
         path_rules: [{ pattern: "docs/**", skills: ["docs-style"] }],

@@ -9,6 +9,8 @@ import type { ApprovalService } from "../approvals/approvalService.js";
 import type { TaskCompletionCoordinator } from "../completion/taskCompletionCoordinator.js";
 import type { ConcurrencyGate } from "../concurrency/concurrencyGate.js";
 import { loadRepositoryConfig } from "../config/repositoryConfig.js";
+import type { TaskContainerCoordinator } from "../container/taskContainerCoordinator.js";
+import { CONTAINER_WORKSPACE, containerNameFor } from "../container/containerRuntime.js";
 import { Secretary, type SecretaryPlanResult } from "./secretary.js";
 
 export interface AskResult {
@@ -23,6 +25,26 @@ export interface QueuedResult {
   task: Task;
   plan: SecretaryPlanResult;
   reason: string;
+}
+
+/**
+ * Dependencies for repositories with `runtime: container` in .keitra.yml.
+ * Without them, such a repository is refused rather than silently run on
+ * the host.
+ */
+export interface ContainerModeDeps {
+  coordinator: TaskContainerCoordinator;
+  /** Builds the working agent so it runs inside the named task container. */
+  workerAdapterFactory: (containerName: string) => AgentAdapter;
+}
+
+export class ContainerModeUnavailableError extends Error {
+  constructor() {
+    super(
+      "This repository sets runtime: container, but container mode is not available. Check `keitra doctor` for Docker.",
+    );
+    this.name = "ContainerModeUnavailableError";
+  }
 }
 
 export interface AskOptions {
@@ -55,21 +77,45 @@ export class SecretaryFlow {
     private readonly approvalService: ApprovalService,
     private readonly completionCoordinator: TaskCompletionCoordinator,
     private readonly concurrencyGate: ConcurrencyGate,
+    private readonly containerMode?: ContainerModeDeps,
   ) {}
 
+  private usesContainer(repoPath: string): boolean {
+    if (loadRepositoryConfig(repoPath).runtime !== "container") return false;
+    if (!this.containerMode) throw new ContainerModeUnavailableError();
+    return true;
+  }
+
+  /** Gives the task its working copy: a host worktree, or a task container. */
+  private async prepareWorkspace(
+    task: Task,
+    input: { repoPath: string; explicitSkills?: string[] },
+    actor: string,
+  ): Promise<Task> {
+    if (this.usesContainer(input.repoPath)) {
+      return this.containerMode!.coordinator.prepareTaskInContainer(task, input, actor);
+    }
+    return this.taskWorktrees.prepareTaskWithWorktree(task, input, actor);
+  }
+
   async ask(userRequest: string, opts: AskOptions): Promise<AskResult | QueuedResult> {
+    // Fail before planning, so a misconfigured repository leaves no half-made task.
+    this.usesContainer(opts.repoPath);
     const secretary = new Secretary(this.secretaryAdapterFactory(), this.secretarySkillPath);
     const plan = await secretary.plan(userRequest, { cwd: opts.repoPath });
 
-    const task = await this.taskWorktrees.createTaskWithWorktree(
+    const created = this.taskService.create(
       {
         repositoryId: opts.repositoryId,
         title: plan.plan.title,
         description: plan.plan.description,
         priority: plan.plan.priority,
-        repoPath: opts.repoPath,
-        explicitSkills: plan.plan.skills,
       },
+      "secretary",
+    );
+    const task = await this.prepareWorkspace(
+      created,
+      { repoPath: opts.repoPath, explicitSkills: plan.plan.skills },
       "secretary",
     );
 
@@ -96,7 +142,7 @@ export class SecretaryFlow {
 
     const secretary = new Secretary(this.secretaryAdapterFactory(), this.secretarySkillPath);
     const plan = await secretary.plan(userRequest, { cwd: opts.repoPath });
-    const task = await this.taskWorktrees.prepareTaskWithWorktree(
+    const task = await this.prepareWorkspace(
       existingTask,
       {
         repoPath: opts.repoPath,
@@ -126,7 +172,7 @@ export class SecretaryFlow {
       });
     }
 
-    const preparedTask = await this.taskWorktrees.prepareTaskWithWorktree(
+    const preparedTask = await this.prepareWorkspace(
       task,
       { repoPath: opts.repoPath },
       "system",
@@ -237,10 +283,18 @@ export class SecretaryFlow {
       reason: "launching working agent",
     });
 
-    const worker = this.workerAdapterFactory();
-    worker.onPermissionRequest((req: PermissionRequest) => this.approvalService.handle(task.id, req));
+    const inContainer = this.usesContainer(opts.repoPath);
+    const worker = inContainer
+      ? this.containerMode!.workerAdapterFactory(containerNameFor(task.id))
+      : this.workerAdapterFactory();
+    const runtime = inContainer ? "container" : "host";
+    worker.onPermissionRequest((req: PermissionRequest) =>
+      this.approvalService.handle(task.id, req, { runtime }),
+    );
     const caps = await worker.initialize();
-    const { sessionId } = await worker.newSession({ cwd: task.worktreePath! });
+    const { sessionId } = await worker.newSession({
+      cwd: inContainer ? CONTAINER_WORKSPACE : task.worktreePath!,
+    });
     const session = this.sessions.create({ taskId: task.id, agent: "claude-code" });
     this.events.append({
       event: "AGENT_SESSION_STARTED",

@@ -20,6 +20,24 @@ import {
 } from "./core/container/containerRuntime.js";
 import { selectAuthEnv } from "./core/container/containerEnv.js";
 import { agentCommandInContainer } from "./core/container/containerAgent.js";
+import type { ContainerModeDeps } from "./core/secretary/secretaryFlow.js";
+
+/** Working agents for `runtime: container` repositories run via `docker exec` in the task container. */
+function containerModeFor(core: KeitraCore, agent: "claude-code" | "codex" = "claude-code"): ContainerModeDeps {
+  return {
+    coordinator: core.taskContainers,
+    workerAdapterFactory: (containerName: string) => {
+      const { command, args } = agentCommandInContainer(
+        agent,
+        containerName,
+        selectAuthEnv(core.config.container.auth_env),
+      );
+      return agent === "codex"
+        ? new CodexAdapter({ command, args })
+        : new ClaudeCodeAdapter({ logsDir: core.paths.logsDir, command, args });
+    },
+  };
+}
 
 // `src/cli.ts` and its compiled `dist/cli.js` are both direct children of the
 // package root, so `<here>/../skills` resolves to `<root>/skills` either way.
@@ -283,6 +301,7 @@ program
         approvalService,
         completionCoordinator,
         core.concurrencyGate,
+        containerModeFor(core, opts.agent === "codex" ? "codex" : "claude-code"),
       );
 
       try {
@@ -484,6 +503,7 @@ program
         approvalService,
         completionCoordinator,
         core.concurrencyGate,
+        containerModeFor(core, opts.agent === "codex" ? "codex" : "claude-code"),
       );
 
       console.log("Secretary is planning...");
@@ -646,6 +666,7 @@ program
       approvalService,
       completionCoordinator,
       core.concurrencyGate,
+      containerModeFor(core),
     );
 
     const queued = core.taskService
