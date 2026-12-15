@@ -27,6 +27,10 @@ import { selfCommand } from "./runtime/selfCommand.js";
 import { closeSync, mkdirSync, openSync } from "node:fs";
 import { Keitrad, DaemonAlreadyRunningError } from "./daemon/keitrad.js";
 import { daemonPaths, readDaemonPid, sendDaemonRequest } from "./daemon/daemonClient.js";
+import { secretaryTools } from "./core/secretary/secretaryTools.js";
+import { McpToolServer } from "./core/secretary/mcpServer.js";
+import { SecretaryChat } from "./core/secretary/secretaryChat.js";
+import { launchTaskRun } from "./runtime/taskLauncher.js";
 
 // `src/cli.ts` and its compiled `dist/cli.js` are both direct children of the
 // package root, so `<here>/../skills` resolves to `<root>/skills` either way.
@@ -648,9 +652,10 @@ daemon
   .command("start")
   .description("Start keitrad in the background (or in this terminal with --foreground)")
   .option("--foreground", "run in this terminal instead of detaching")
+  .option("--no-chat", "don't host the secretary conversation")
   .option("--data-dir <path>", "override the data directory (default: ~/.keitra)")
   .option("--skills-dir <path>", "override the skills directory", DEFAULT_SKILLS_DIR)
-  .action(async (opts: { foreground?: boolean; dataDir?: string; skillsDir: string }) => {
+  .action(async (opts: { foreground?: boolean; chat: boolean; dataDir?: string; skillsDir: string }) => {
     const core = KeitraCore.open(opts.dataDir, opts.skillsDir);
     const paths = daemonPaths(core.paths.dataDir);
     const existing = readDaemonPid(paths);
@@ -665,6 +670,7 @@ daemon
       mkdirSync(dirname(paths.logPath), { recursive: true });
       const logFd = openSync(paths.logPath, "a");
       const daemonArgs = ["daemon", "start", "--foreground", "--skills-dir", opts.skillsDir];
+      if (!opts.chat) daemonArgs.push("--no-chat");
       if (opts.dataDir) daemonArgs.push("--data-dir", opts.dataDir);
       const { command, args } = selfCommand(daemonArgs);
       try {
@@ -690,6 +696,16 @@ daemon
     }
 
     const flowFor = (agent: "claude-code" | "codex") => buildSecretaryFlow(core, { skillsDir: opts.skillsDir, agent });
+    const mcpCommand = selfCommand(["mcp:secretary", "--data-dir", core.paths.dataDir]);
+    const chat = opts.chat
+      ? new SecretaryChat(core, {
+          adapterFactory: () => new ClaudeCodeAdapter({ logsDir: core.paths.logsDir }),
+          mcpServer: { name: "keitra", command: mcpCommand.command, args: mcpCommand.args, env: [] },
+          skillPath: join(opts.skillsDir, "secretary", "conversation.md"),
+          workspaceDir: join(core.paths.dataDir, "secretary-workspace"),
+          log: (line) => console.log(`${new Date().toISOString()} ${line}`),
+        })
+      : undefined;
     const keitrad = new Keitrad(
       core,
       paths,
@@ -698,7 +714,7 @@ daemon
         resume: (taskId, repoPath) => flowFor(core.taskService.get(taskId).agent).resumeQueuedTask(taskId, { repoPath }),
       },
       // In the background, stdout is already the log file.
-      { log: (line) => console.log(line) },
+      { log: (line) => console.log(line), chat },
     );
     try {
       const report = await keitrad.start();
@@ -754,6 +770,71 @@ daemon
     console.log(`keitrad is running (pid ${reply.pid}).`);
     console.log(`running: ${reply.running?.length ? reply.running.join(", ") : "(nothing)"}`);
     console.log(`waiting for capacity: ${reply.queued ?? 0}`);
+  });
+
+program
+  .command("chat")
+  .description("Talk to the secretary (needs keitrad: keitra daemon start)")
+  .argument("[message...]", "what to say; without it, shows the recent conversation")
+  .option("--data-dir <path>", "override the data directory (default: ~/.keitra)")
+  .option("--timeout <seconds>", "how long to wait for the reply", "600")
+  .action(async (words: string[], opts: { dataDir?: string; timeout: string }) => {
+    const core = KeitraCore.open(opts.dataDir);
+    try {
+      const label = { user: "あなた", secretary: "秘書", system: "Keitra" } as const;
+      if (words.length === 0) {
+        for (const m of core.secretaryMessages.recent(20)) console.log(`${label[m.role]}: ${m.content}\n`);
+        return;
+      }
+      const paths = daemonPaths(core.paths.dataDir);
+      const reply = await sendDaemonRequest(paths, { type: "chat", message: words.join(" ") });
+      if (!reply) {
+        console.error("keitrad is not running. Start it with `keitra daemon start`.");
+        process.exitCode = 1;
+        return;
+      }
+      if (!reply.ok || reply.messageId === undefined) {
+        console.error(reply.ok ? "keitrad did not take the message" : reply.error);
+        process.exitCode = 1;
+        return;
+      }
+      const deadline = Date.now() + Number(opts.timeout) * 1000;
+      let printed = 0;
+      while (Date.now() < deadline) {
+        const answer = core.secretaryMessages.listAfter(reply.messageId).find((m) => m.role === "secretary");
+        if (answer) {
+          process.stdout.write(answer.content.slice(printed));
+          printed = answer.content.length;
+          if (!answer.pending) {
+            process.stdout.write("\n");
+            return;
+          }
+        }
+        await new Promise((resolve) => setTimeout(resolve, 200));
+      }
+      console.error("\n(no reply yet; see it later with `keitra chat`)");
+    } finally {
+      core.close();
+    }
+  });
+
+/** Started by keitrad's secretary session as its MCP server; speaks JSON-RPC on stdin/stdout. */
+program
+  .command("mcp:secretary", { hidden: true })
+  .option("--data-dir <path>", "override the data directory (default: ~/.keitra)")
+  .action(async (opts: { dataDir?: string }) => {
+    const core = KeitraCore.open(opts.dataDir);
+    const tools = secretaryTools(core, {
+      run: (taskId, request, repoPath) => launchTaskRun(core, repoPath, taskId, request),
+    });
+    try {
+      await new McpToolServer(tools, { name: "keitra", version: program.version() ?? "0.0.0" }).serve(
+        process.stdin,
+        process.stdout,
+      );
+    } finally {
+      core.close();
+    }
   });
 
 const ENTER_ALT_SCREEN = "\x1B[?1049h\x1B[2J\x1B[H";

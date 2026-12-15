@@ -6,8 +6,18 @@ export interface AgentCapabilities {
   agentVersion?: string;
 }
 
+/** An MCP server (stdio) handed to the agent's session, as ACP's session/new takes it. */
+export interface McpServerConfig {
+  name: string;
+  command: string;
+  args: string[];
+  env: Array<{ name: string; value: string }>;
+}
+
 export interface SessionOptions {
   cwd: string;
+  /** Only the secretary's chat session gets any; worker sessions get none. */
+  mcpServers?: McpServerConfig[];
 }
 
 export interface PromptResult {

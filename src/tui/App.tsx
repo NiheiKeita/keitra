@@ -1,9 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Box, Text, useApp, useInput, useStdin, useStdout } from "ink";
-import { spawn } from "node:child_process";
-import { closeSync, mkdirSync, openSync } from "node:fs";
-import { join } from "node:path";
-import { selfCommand } from "../runtime/selfCommand.js";
+import { startTaskRun } from "../runtime/taskLauncher.js";
 import { failTask } from "../runtime/flowFactory.js";
 import { daemonPaths, daemonRunning, sendDaemonRequest } from "../daemon/daemonClient.js";
 import type { KeitraCore } from "../core/keitraCore.js";
@@ -47,71 +44,6 @@ interface MouseEvent {
   x: number;
   y: number;
   action: MouseAction;
-}
-
-/**
- * `keitra tui` has no daemon process to talk to (that's out of scope for
- * this MVP — see README). Instead, submitting a request from the input bar
- * saves a task + user message, then spawns `keitra task:run` as a detached
- * child process and immediately forgets about it: closing the TUI does not
- * kill it, and its progress is visible the next time the TUI polls the DB.
- */
-function spawnTaskRunInBackground(
-  repoPath: string,
-  dataDir: string,
-  logsDir: string,
-  taskId: string,
-  request: string,
-): void {
-  const { command, args } = selfCommand([
-    "task:run",
-    taskId,
-    "--request",
-    request,
-    "--repo-path",
-    repoPath,
-    "--data-dir",
-    dataDir,
-  ]);
-  mkdirSync(logsDir, { recursive: true });
-  const logFd = openSync(join(logsDir, `task-run-${taskId}.log`), "a");
-  try {
-    const child = spawn(command, args, { detached: true, stdio: ["ignore", logFd, logFd] });
-    child.unref();
-  } finally {
-    closeSync(logFd);
-  }
-}
-
-/**
- * Hands the run to keitrad when it is running, so it survives the TUI and is
- * settled if it dies; otherwise falls back to a detached `task:run`.
- */
-function startTaskRun(
-  core: KeitraCore,
-  repoPath: string,
-  taskId: string,
-  request: string,
-  onStatus: (message: string) => void,
-  onFailure: (err: unknown) => void,
-): void {
-  const fallback = (): void => {
-    try {
-      spawnTaskRunInBackground(repoPath, core.paths.dataDir, core.paths.logsDir, taskId, request);
-    } catch (err) {
-      onFailure(err);
-    }
-  };
-  const paths = daemonPaths(core.paths.dataDir);
-  if (!daemonRunning(paths)) {
-    fallback();
-    return;
-  }
-  void sendDaemonRequest(paths, { type: "run_task", taskId, request, repoPath }).then((reply) => {
-    if (reply?.ok) onStatus(`keitrad is running task ${taskId}`);
-    else if (reply && !reply.ok) onStatus(reply.error);
-    else fallback();
-  });
 }
 
 function titleFromRequest(request: string): string {
@@ -198,6 +130,19 @@ export function App({ core, repoPath }: AppProps): React.JSX.Element {
   const activeTaskRef = useRef(activeTask);
   const activeTaskIdRef = useRef(activeTaskId);
   const lastRKeyRef = useRef<{ taskId: string; pressedAt: number } | null>(null);
+
+  // With keitrad hosting the secretary, "new task" mode is a conversation with it.
+  const secretaryAvailable = usePolling(
+    () => isComposingNewTask && daemonRunning(daemonPaths(core.paths.dataDir)),
+    1000,
+    { key: isComposingNewTask ? "composing" : "" },
+  );
+  const chatMode = isComposingNewTask && secretaryAvailable;
+  const secretaryMessages = usePolling(
+    () => (chatMode ? core.secretaryMessages.recent(60) : []),
+    POLL_INTERVAL_MS,
+    { version: core.dataVersion, key: chatMode ? "secretary" : "" },
+  );
 
   const perTaskPolling = { version: core.dataVersion, key: activeTaskId ?? "" };
   // The conversation pane only ever shows the newest events, so don't load
@@ -357,6 +302,15 @@ export function App({ core, repoPath }: AppProps): React.JSX.Element {
       }
       if (key.return) {
         const request = inputValue.trim();
+        if (request && chatMode) {
+          setInputValue("");
+          setStatusMessage("秘書に送りました");
+          void sendDaemonRequest(daemonPaths(core.paths.dataDir), { type: "chat", message: request }).then((reply) => {
+            if (!reply) setStatusMessage("keitradに届きませんでした。もう一度送ってください");
+            else if (!reply.ok) setStatusMessage(reply.error);
+          });
+          return;
+        }
         if (request) {
           const shouldContinueTask = Boolean(activeTask && !isComposingNewTask);
           const task =
@@ -527,7 +481,7 @@ export function App({ core, repoPath }: AppProps): React.JSX.Element {
       setSelectedTaskId(null);
       setIsComposingNewTask(true);
       setInputValue("");
-      setStatusMessage("New task mode");
+      setStatusMessage("New task mode (keitradが動いていれば秘書との会話)");
       setFocus("input");
       return;
     }
@@ -559,7 +513,8 @@ export function App({ core, repoPath }: AppProps): React.JSX.Element {
     <Box flexDirection="column">
       <Box>
         <ConversationPane
-          tab={showDetail ? "detail" : CONVERSATION_TABS[conversationTabIndex]!}
+          tab={showDetail ? "detail" : chatMode ? "secretary" : CONVERSATION_TABS[conversationTabIndex]!}
+          secretaryMessages={secretaryMessages}
           detailLines={detailLines}
           messages={messages}
           events={events}

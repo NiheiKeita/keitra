@@ -75,7 +75,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
   }
 
   async newSession(opts: SessionOptions): Promise<{ sessionId: string }> {
-    const raw = await this.client.request("session/new", { cwd: opts.cwd, mcpServers: [] });
+    const raw = await this.client.request("session/new", { cwd: opts.cwd, mcpServers: opts.mcpServers ?? [] });
     const result = NewSessionResultSchema.parse(raw);
     return { sessionId: result.sessionId };
   }

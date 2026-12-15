@@ -18,6 +18,17 @@ export interface TaskExecutor {
   resume(taskId: string, repoPath: string): Promise<unknown>;
 }
 
+/** The secretary conversation keitrad hosts (SecretaryChat; a fake in tests). */
+export interface ChatHost {
+  send(content: string): { messageId: number; reply: Promise<string> };
+  notify(content: string, taskId: string): Promise<string>;
+  stop(): Promise<void>;
+}
+
+/** Status changes worth telling the user about. */
+const NOTIFY_ON: ReadonlySet<string> = new Set(["DONE", "FAILED", "WAITING_USER"]);
+const WAITING_LABEL: Record<string, string> = { input: "あなたの返事待ち", review: "確認待ち", approval: "承認待ち" };
+
 export class DaemonAlreadyRunningError extends Error {
   constructor(readonly pid: number) {
     super(`keitrad is already running (pid ${pid})`);
@@ -56,16 +67,20 @@ export class Keitrad {
   private timer: ReturnType<typeof setInterval> | null = null;
   private readonly running = new Map<string, Promise<void>>();
   private stopped = false;
+  private eventCursor = 0;
 
   constructor(
     private readonly core: KeitraCore,
     private readonly paths: DaemonPaths,
     private readonly executor: TaskExecutor,
-    private readonly opts: { tickMs?: number; log?: (line: string) => void } = {},
+    private readonly opts: { tickMs?: number; log?: (line: string) => void; chat?: ChatHost } = {},
   ) {}
 
   async start(): Promise<RecoveryReport> {
     this.acquirePidFile();
+    const settled = this.core.secretaryMessages.settlePending("\n（Keitraが止まったため、返事はここで途切れています）");
+    if (settled) this.log(`settled ${settled} unfinished secretary repl${settled === 1 ? "y" : "ies"}`);
+    this.eventCursor = this.core.events.latestId();
     const report = this.recover();
     await this.listen();
     this.timer = setInterval(() => this.tick(), this.opts.tickMs ?? 2000);
@@ -77,6 +92,7 @@ export class Keitrad {
     if (this.stopped) return;
     this.stopped = true;
     if (this.timer) clearInterval(this.timer);
+    await this.opts.chat?.stop().catch(() => undefined);
     await new Promise<void>((resolve) => (this.server ? this.server.close(() => resolve()) : resolve()));
     rmSync(this.paths.socketPath, { force: true });
     if (existsSync(this.paths.pidPath) && readFileSync(this.paths.pidPath, "utf8").trim() === String(process.pid)) {
@@ -156,9 +172,45 @@ export class Keitrad {
     return report;
   }
 
+  /**
+   * Turns status changes since the last look into notes for the secretary:
+   * a line in the conversation, and a turn for the secretary to report if a
+   * chat is running. Changes the secretary made itself are skipped.
+   */
+  forwardStatusChanges(): number {
+    let forwarded = 0;
+    for (;;) {
+      const events = this.core.events.listSince(this.eventCursor);
+      if (events.length === 0) return forwarded;
+      for (const event of events) {
+        this.eventCursor = Math.max(this.eventCursor, event.id);
+        if (event.event !== "TASK_STATUS_CHANGED" || !event.taskId || event.actor === "secretary") continue;
+        const to = typeof event.data.to === "string" ? event.data.to : "";
+        if (!NOTIFY_ON.has(to)) continue;
+        const task = this.core.taskService.get(event.taskId);
+        const label =
+          to === "WAITING_USER"
+            ? (WAITING_LABEL[String(event.data.waitingKind)] ?? "あなた待ち")
+            : to === "DONE"
+              ? "完了"
+              : "失敗";
+        const note = `「${task.title}」(${task.id}) が${label}になりました。`;
+        forwarded++;
+        if (this.opts.chat) {
+          this.opts.chat.notify(note, task.id).catch((err: unknown) => {
+            this.log(`secretary notice: ${err instanceof Error ? err.message : String(err)}`);
+          });
+        } else {
+          this.core.secretaryMessages.append({ role: "system", content: note, taskId: task.id });
+        }
+      }
+    }
+  }
+
   /** Starts at most one task waiting for capacity per tick, highest priority first. */
   tick(): void {
     if (this.stopped) return;
+    this.forwardStatusChanges();
     const candidates = this.core.taskService
       .list()
       .filter(
@@ -182,7 +234,7 @@ export class Keitrad {
   async handle(request: DaemonRequest): Promise<DaemonResponse> {
     switch (request.type) {
       case "ping":
-        return { ok: true, pid: process.pid };
+        return { ok: true, pid: process.pid, chat: Boolean(this.opts.chat) };
       case "status":
         return {
           ok: true,
@@ -215,6 +267,13 @@ export class Keitrad {
           this.log(`outbound ${action.id}: ${result.status}`);
         });
         return { ok: true, pid: process.pid, message: `running action ${action.id}` };
+      }
+      case "chat": {
+        if (!this.opts.chat) return { ok: false, error: "the secretary chat is not running in this keitrad" };
+        const { messageId, reply } = this.opts.chat.send(request.message);
+        // SecretaryChat logs its own failures and writes them into the conversation.
+        reply.catch(() => undefined);
+        return { ok: true, pid: process.pid, messageId };
       }
       case "shutdown":
         setImmediate(() => void this.stop());

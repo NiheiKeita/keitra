@@ -159,3 +159,15 @@ CREATE TABLE IF NOT EXISTS outbound_actions (
 );
 
 CREATE INDEX IF NOT EXISTS idx_outbound_actions_task ON outbound_actions(task_id, id);
+
+-- The user's conversation with the secretary. Not tied to one task;
+-- task_id is set when a line is about a particular task.
+CREATE TABLE IF NOT EXISTS secretary_messages (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  role TEXT NOT NULL,
+  content TEXT NOT NULL,
+  task_id TEXT REFERENCES tasks(id),
+  -- 1 while a secretary reply is still streaming in.
+  pending INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);

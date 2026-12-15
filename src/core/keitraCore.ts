@@ -22,6 +22,7 @@ import { TaskContainerCoordinator } from "./container/taskContainerCoordinator.j
 import { ContainerVerifier } from "./container/containerVerifier.js";
 import { ReviewService } from "./review/reviewService.js";
 import { OutboundActionRepository } from "./db/repositories/outboundActionRepository.js";
+import { SecretaryMessageRepository } from "./db/repositories/secretaryMessageRepository.js";
 import { OutboundActionService } from "./outbound/outboundActionService.js";
 import { GitHubPublisher } from "./outbound/githubPublisher.js";
 import { loadRepositoryConfig } from "./config/repositoryConfig.js";
@@ -69,6 +70,8 @@ export class KeitraCore {
   readonly containerVerifier: ContainerVerifier;
   readonly reviewService: ReviewService;
   readonly outboundActions: OutboundActionRepository;
+  /** The user's conversation with the secretary (not tied to one task). */
+  readonly secretaryMessages: SecretaryMessageRepository;
   /** Push/PR proposals; only the user's approve() lets one run. */
   readonly outbound: OutboundActionService;
   /** Changes whenever the DB may have changed; see createDataVersionReader. */
@@ -129,6 +132,7 @@ export class KeitraCore {
     );
     this.reviewService = new ReviewService(this.events, this.messageService);
     this.outboundActions = new OutboundActionRepository(db);
+    this.secretaryMessages = new SecretaryMessageRepository(db);
     this.outbound = new OutboundActionService(
       this.outboundActions,
       this.events,

@@ -29,13 +29,15 @@ export const DaemonRequestSchema = z.discriminatedUnion("type", [
   }),
   /** Runs an action the user already approved (approval itself never goes through the socket). */
   z.object({ type: z.literal("execute_outbound"), id: z.number().int().positive() }),
+  /** A message for the secretary; the reply lands in secretary_messages. */
+  z.object({ type: z.literal("chat"), message: z.string().min(1).max(16_000) }),
   z.object({ type: z.literal("shutdown") }),
 ]);
 
 export type DaemonRequest = z.infer<typeof DaemonRequestSchema>;
 
 export type DaemonResponse =
-  | { ok: true; pid: number; running?: string[]; queued?: number; message?: string }
+  | { ok: true; pid: number; running?: string[]; queued?: number; message?: string; messageId?: number; chat?: boolean }
   | { ok: false; error: string };
 
 export function isProcessAlive(pid: number): boolean {
