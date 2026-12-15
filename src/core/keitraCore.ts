@@ -20,6 +20,7 @@ import { ContainerRuntime } from "./container/containerRuntime.js";
 import { WorkspaceExchange } from "./container/workspaceExchange.js";
 import { TaskContainerCoordinator } from "./container/taskContainerCoordinator.js";
 import { ContainerVerifier } from "./container/containerVerifier.js";
+import { ReviewService } from "./review/reviewService.js";
 
 export interface KeitraPaths {
   dataDir: string;
@@ -62,6 +63,7 @@ export class KeitraCore {
   readonly workspaceExchange: WorkspaceExchange;
   readonly taskContainers: TaskContainerCoordinator;
   readonly containerVerifier: ContainerVerifier;
+  readonly reviewService: ReviewService;
   /** Changes whenever the DB may have changed; see createDataVersionReader. */
   readonly dataVersion: () => string;
 
@@ -118,6 +120,7 @@ export class KeitraCore {
       this.commands,
       config,
     );
+    this.reviewService = new ReviewService(this.events, this.messageService);
     // Only touch Docker when the task actually had a container.
     this.taskWorktrees.setContainerCleanup(async (taskId, actor, reason) => {
       if (this.containers.listActive().some((c) => c.taskId === taskId)) {

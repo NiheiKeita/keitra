@@ -17,6 +17,20 @@ const ContainerConfigSchema = z.object({
 
 export type ContainerConfig = z.infer<typeof ContainerConfigSchema>;
 
+/**
+ * A reviewer that runs as a one-shot CLI (GitHub Copilot CLI, Gemini CLI,
+ * anything else). Only definable in the user's own config, never in a
+ * repository's .keitra/repository.yaml, because it names a host command.
+ */
+const CommandReviewerSchema = z.object({
+  command: z.string().min(1),
+  /** "{prompt}" is replaced by the review prompt; without it the prompt goes to stdin. */
+  args: z.array(z.string()).default([]),
+  timeout_seconds: z.number().int().positive().default(600),
+});
+
+export type CommandReviewerConfig = z.infer<typeof CommandReviewerSchema>;
+
 const ConfigSchema = z.object({
   data_dir: z.string(),
   worktree_root: z.string(),
@@ -25,6 +39,8 @@ const ConfigSchema = z.object({
   max_strong_models: z.number().int().positive().default(1),
   max_tasks_per_repository: z.number().int().positive().default(2),
   container: ContainerConfigSchema.default(() => ContainerConfigSchema.parse({})),
+  /** Extra or overridden reviewers, by name (see src/core/review/reviewerRegistry.ts for the built-ins). */
+  reviewers: z.record(z.string().regex(/^[a-z0-9][a-z0-9_-]*$/), CommandReviewerSchema).default({}),
 });
 
 export type KeitraConfig = z.infer<typeof ConfigSchema>;

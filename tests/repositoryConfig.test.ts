@@ -26,6 +26,7 @@ describe("loadRepositoryConfig", () => {
       runtime: "host",
       container: { image: null, setup_command: null, network: "default", memory: null, cpus: null },
       auto_retry: { max_attempts: 2 },
+      review: { reviewers: [], max_rounds: 1, block_on: "must" },
     });
   });
 

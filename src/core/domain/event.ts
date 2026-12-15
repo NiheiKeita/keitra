@@ -37,6 +37,8 @@ export const EVENT_TYPES = [
   "BUNDLE_REJECTED",
   "VERIFICATION_RESULT",
   "AUTO_RETRY_STARTED",
+  "REVIEW_REQUESTED",
+  "REVIEW_RESULT",
 ] as const;
 
 export type EventType = (typeof EVENT_TYPES)[number];

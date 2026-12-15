@@ -82,7 +82,9 @@ export class TaskCompletionCoordinator {
    * VerificationReport instead of the worktree. The worker's own claims
    * about tests are not used.
    */
-  async applyContainerResult(input: CompletionInput & { report: VerificationReport }): Promise<Task> {
+  async applyContainerResult(
+    input: CompletionInput & { report: VerificationReport; unresolvedFindings?: string[] },
+  ): Promise<Task> {
     const { task, repoPath, stopReason, report } = input;
     const pendingApprovals = this.approvals.countPending(task.id);
     let outcome: CompletionOutcome;
@@ -106,8 +108,14 @@ export class TaskCompletionCoordinator {
       }
     }
     // Lets the summary name the cause when the retries didn't fix it.
+    const testTail =
+      report.kind === "verified" && report.test && !report.test.passed ? report.test.outputTail.slice(-1500) : null;
+    const findings = input.unresolvedFindings ?? [];
     const details =
-      report.kind === "verified" && report.test && !report.test.passed ? report.test.outputTail.slice(-1500) : undefined;
+      [
+        ...(testTail ? ["テスト出力の末尾:", testTail] : []),
+        ...(findings.length ? ["レビューで残った指摘（未対応）:", ...findings.map((f) => `- ${f}`)] : []),
+      ].join("\n") || undefined;
     return this.apply(task, repoPath, outcome, changedFiles, testResult, details);
   }
 
@@ -163,7 +171,7 @@ export class TaskCompletionCoordinator {
       `結果: ${outcome.status}${outcome.status === "FAILED" ? ` (${outcome.reason})` : ""}`,
       `変更ファイル: ${changedFiles.length ? changedFiles.join(", ") : "(なし)"}`,
       `テスト結果: ${testResult ? (testResult.passed ? "成功" : "失敗") : "(test_command未設定)"}`,
-      ...(details ? ["テスト出力の末尾:", details] : []),
+      ...(details ? [details] : []),
     ].join("\n");
 
     const summary = await secretary.summarize(context, { cwd: repoPath });

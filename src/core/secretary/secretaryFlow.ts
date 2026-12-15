@@ -16,6 +16,8 @@ import {
   type VerificationReport,
 } from "../container/containerVerifier.js";
 import { CONTAINER_WORKSPACE, containerNameFor } from "../container/containerRuntime.js";
+import type { Reviewer } from "../review/reviewers.js";
+import { reviewFeedbackPrompt, type ReviewService } from "../review/reviewService.js";
 import { Secretary, type SecretaryPlanResult } from "./secretary.js";
 
 export interface AskResult {
@@ -40,6 +42,9 @@ export interface QueuedResult {
 export interface ContainerModeDeps {
   coordinator: TaskContainerCoordinator;
   verifier: ContainerVerifier;
+  reviewService: ReviewService;
+  /** Turns reviewer names into reviewers; throws on an unknown name. */
+  resolveReviewers: (names: string[]) => Reviewer[];
   /** Builds the working agent so it runs inside the named task container. */
   workerAdapterFactory: (containerName: string) => AgentAdapter;
 }
@@ -81,6 +86,18 @@ export interface AskOptions {
   repositoryId: string;
   /** Called with each streamed chunk of the working agent's response, for live output. */
   onAgentText?: (chunk: string) => void;
+  /** Overrides the repository's review.reviewers for this run (runtime: container only). */
+  reviewers?: string[];
+}
+
+/** A verified change worth showing to reviewers: real commits, nothing forbidden, tests not failing. */
+function reviewable(report: VerificationReport | null): report is Extract<VerificationReport, { kind: "verified" }> {
+  return (
+    report?.kind === "verified" &&
+    report.commitCount > 0 &&
+    report.forbiddenFilesChanged.length === 0 &&
+    (report.test === null || report.test.passed)
+  );
 }
 
 /**
@@ -115,6 +132,14 @@ export class SecretaryFlow {
     return true;
   }
 
+  /** Reviewers for a run; throws on an unknown name. Only container tasks are reviewed. */
+  private reviewersFor(opts: { repoPath: string; reviewers?: string[] }): Reviewer[] {
+    if (!this.usesContainer(opts.repoPath)) return [];
+    return this.containerMode!.resolveReviewers(
+      opts.reviewers ?? loadRepositoryConfig(opts.repoPath).review.reviewers,
+    );
+  }
+
   /** Gives the task its working copy: a host worktree, or a task container. */
   private async prepareWorkspace(
     task: Task,
@@ -128,8 +153,9 @@ export class SecretaryFlow {
   }
 
   async ask(userRequest: string, opts: AskOptions): Promise<AskResult | QueuedResult> {
-    // Fail before planning, so a misconfigured repository leaves no half-made task.
-    this.usesContainer(opts.repoPath);
+    // Fail before planning, so a misconfigured repository or a typo in a
+    // reviewer name leaves no half-made task.
+    this.reviewersFor(opts);
     const secretary = new Secretary(this.secretaryAdapterFactory(), this.secretarySkillPath);
     const plan = await secretary.plan(userRequest, { cwd: opts.repoPath });
 
@@ -227,6 +253,7 @@ export class SecretaryFlow {
       userRequest,
       description: userRequest,
       onAgentText: opts.onAgentText,
+      reviewers: opts.reviewers,
     });
   }
 
@@ -275,6 +302,7 @@ export class SecretaryFlow {
       userRequest,
       description: plan.plan.description,
       onAgentText: opts.onAgentText,
+      reviewers: opts.reviewers,
     });
 
     return { queued: false, task: finalTask, plan, agentStopReason: stopReason };
@@ -305,14 +333,17 @@ export class SecretaryFlow {
       userRequest: string;
       description: string;
       onAgentText?: (chunk: string) => void;
+      reviewers?: string[];
     },
   ): Promise<{ task: Task; stopReason: string }> {
+    const inContainer = this.usesContainer(opts.repoPath);
+    const repositoryConfig = loadRepositoryConfig(opts.repoPath);
+    const reviewers = this.reviewersFor(opts);
     this.taskService.transition(task.id, "WORKING", {
       actor: "secretary",
       reason: "launching working agent",
     });
 
-    const inContainer = this.usesContainer(opts.repoPath);
     const worker = inContainer
       ? this.containerMode!.workerAdapterFactory(containerNameFor(task.id))
       : this.workerAdapterFactory();
@@ -361,33 +392,56 @@ export class SecretaryFlow {
       }
     };
 
-    const repositoryConfig = loadRepositoryConfig(opts.repoPath);
     let stopReason: string;
     let report: VerificationReport | null = null;
+    let unresolvedFindings: string[] = [];
+
+    const sendAsSecretary = (content: string): void => {
+      this.messageService.send({ taskId: task.id, sessionId: session.id, role: "secretary", content }, "secretary");
+    };
+    // The outer check, and the automatic retries it allows.
+    const verifyWithRetries = async (): Promise<VerificationReport> => {
+      const verifier = this.containerMode!.verifier;
+      let current = await verifier.verify(this.taskService.get(task.id), opts.repoPath, repositoryConfig);
+      for (
+        let attempt = 1;
+        attempt <= repositoryConfig.auto_retry.max_attempts && stopReason === "end_turn" && isRetriable(current);
+        attempt++
+      ) {
+        const retryPrompt = retryPromptFor(current);
+        this.events.append({
+          event: "AUTO_RETRY_STARTED",
+          taskId: task.id,
+          actor: "secretary",
+          data: { attempt, maxAttempts: repositoryConfig.auto_retry.max_attempts, reason: current.kind },
+        });
+        sendAsSecretary(retryPrompt);
+        stopReason = await runTurn(retryPrompt);
+        current = await verifier.verify(this.taskService.get(task.id), opts.repoPath, repositoryConfig);
+      }
+      return current;
+    };
+
     try {
       stopReason = await runTurn(opts.description || opts.userRequest);
       if (inContainer) {
-        // The outer check, and the automatic retries it allows.
-        const verifier = this.containerMode!.verifier;
-        report = await verifier.verify(this.taskService.get(task.id), opts.repoPath, repositoryConfig);
-        for (
-          let attempt = 1;
-          attempt <= repositoryConfig.auto_retry.max_attempts && stopReason === "end_turn" && isRetriable(report);
-          attempt++
-        ) {
-          const retryPrompt = retryPromptFor(report);
-          this.events.append({
-            event: "AUTO_RETRY_STARTED",
-            taskId: task.id,
-            actor: "secretary",
-            data: { attempt, maxAttempts: repositoryConfig.auto_retry.max_attempts, reason: report.kind },
+        report = await verifyWithRetries();
+        // Review by the chosen reviewers; their must-fix findings go back to the worker.
+        for (let round = 1; reviewers.length > 0 && stopReason === "end_turn" && reviewable(report); round++) {
+          const result = await this.containerMode!.reviewService.review(this.taskService.get(task.id), reviewers, {
+            diff: report.diff,
+            testCommand: report.test?.command ?? null,
+            testPassed: report.test ? report.test.passed : null,
+            blockOn: repositoryConfig.review.block_on,
+            round,
           });
-          this.messageService.send(
-            { taskId: task.id, sessionId: session.id, role: "secretary", content: retryPrompt },
-            "secretary",
-          );
-          stopReason = await runTurn(retryPrompt);
-          report = await verifier.verify(this.taskService.get(task.id), opts.repoPath, repositoryConfig);
+          unresolvedFindings = result.blocking;
+          if (result.blocking.length === 0 || round > repositoryConfig.review.max_rounds) break;
+          const feedback = reviewFeedbackPrompt(result.blocking);
+          sendAsSecretary(feedback);
+          stopReason = await runTurn(feedback);
+          report = await verifyWithRetries();
+          unresolvedFindings = [];
         }
       }
     } finally {
@@ -409,7 +463,7 @@ export class SecretaryFlow {
       stopReason,
     };
     const finalTask = report
-      ? await this.completionCoordinator.applyContainerResult({ ...completionInput, report })
+      ? await this.completionCoordinator.applyContainerResult({ ...completionInput, report, unresolvedFindings })
       : await this.completionCoordinator.evaluateAndApply(completionInput);
 
     return { task: finalTask, stopReason };

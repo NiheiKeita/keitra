@@ -6,6 +6,7 @@ import type { EventRepository } from "../db/repositories/eventRepository.js";
 import type { CommandRepository } from "../db/repositories/commandRepository.js";
 import type { ContainerRepository } from "../db/repositories/containerRepository.js";
 import { hostGit } from "../git/hostGit.js";
+import { incomingDiff } from "./incomingResult.js";
 import { maskSecrets } from "../security/secretMasking.js";
 import { ContainerError, type CommandResult, type ContainerRuntime } from "./containerRuntime.js";
 import { ExchangeError, type WorkspaceExchange } from "./workspaceExchange.js";
@@ -34,7 +35,11 @@ export type VerificationReport =
       changedFiles: string[];
       forbiddenFilesChanged: string[];
       test: TestOutcome | null;
+      /** base..head as unified diff, for reviewers. Cut at MAX_DIFF_BYTES. */
+      diff: string;
     };
+
+const MAX_DIFF_BYTES = 200_000;
 
 /** True when another turn by the same worker could plausibly fix it. */
 export function isRetriable(report: VerificationReport): boolean {
@@ -115,8 +120,12 @@ export class ContainerVerifier {
         ? await this.runTestsInVerifyContainer(task, repoConfig, worker.image, imported.headCommit)
         : null;
 
+    const fullDiff = await incomingDiff(repoPath, task.id, worker.baseCommit);
+    const diff = fullDiff.length > MAX_DIFF_BYTES ? fullDiff.slice(0, MAX_DIFF_BYTES) : fullDiff;
+
     return this.record(task, {
       kind: "verified",
+      diff,
       ref: imported.ref,
       baseCommit: worker.baseCommit,
       headCommit: imported.headCommit,

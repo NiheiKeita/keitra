@@ -21,6 +21,7 @@ import {
 import { selectAuthEnv } from "./core/container/containerEnv.js";
 import { agentCommandInContainer } from "./core/container/containerAgent.js";
 import type { ContainerModeDeps } from "./core/secretary/secretaryFlow.js";
+import { resolveReviewers } from "./core/review/reviewerRegistry.js";
 import { branchFromIncoming, hasIncomingResult, incomingDiff } from "./core/container/incomingResult.js";
 
 /** Working agents for `runtime: container` repositories run via `docker exec` in the task container. */
@@ -28,6 +29,12 @@ function containerModeFor(core: KeitraCore, agent: "claude-code" | "codex" = "cl
   return {
     coordinator: core.taskContainers,
     verifier: core.containerVerifier,
+    reviewService: core.reviewService,
+    resolveReviewers: (names) =>
+      resolveReviewers(names, core.config, {
+        "claude-code": () => new ClaudeCodeAdapter({ logsDir: core.paths.logsDir }),
+        codex: () => new CodexAdapter(),
+      }),
     workerAdapterFactory: (containerName: string) => {
       const { command, args } = agentCommandInContainer(
         agent,
@@ -251,6 +258,10 @@ program
   .option("--data-dir <path>", "override the data directory (default: ~/.keitra)")
   .option("--skills-dir <path>", "override the skills directory", DEFAULT_SKILLS_DIR)
   .option("--agent <agent>", "worker agent: claude-code|codex", "claude-code")
+  .option(
+    "--reviewer <names...>",
+    "reviewers for this run, e.g. copilot codex (overrides review.reviewers; runtime: container only)",
+  )
   .action(
     async (
       id: string,
@@ -260,6 +271,7 @@ program
         dataDir?: string;
         skillsDir: string;
         agent: string;
+        reviewer?: string[];
       },
     ) => {
       const core = KeitraCore.open(opts.dataDir, opts.skillsDir);
@@ -311,6 +323,7 @@ program
           repoPath: opts.repoPath,
           repositoryId: task.repositoryId,
           onAgentText: (chunk) => process.stdout.write(chunk),
+          reviewers: opts.reviewer,
         });
         if ("queued" in result) {
           console.log(`\n\nTask: ${id} queued (${result.reason})`);
@@ -509,10 +522,14 @@ program
   .option("--data-dir <path>", "override the data directory (default: ~/.keitra)")
   .option("--skills-dir <path>", "override the skills directory", DEFAULT_SKILLS_DIR)
   .option("--agent <agent>", "worker agent: claude-code|codex", "claude-code")
+  .option(
+    "--reviewer <names...>",
+    "reviewers for this run, e.g. copilot codex (overrides review.reviewers; runtime: container only)",
+  )
   .action(
     async (
       request: string,
-      opts: { repoPath: string; dataDir?: string; skillsDir: string; agent: string },
+      opts: { repoPath: string; dataDir?: string; skillsDir: string; agent: string; reviewer?: string[] },
     ) => {
       const core = KeitraCore.open(opts.dataDir, opts.skillsDir);
       const repo = core.repositories.ensure(
@@ -563,6 +580,7 @@ program
           repoPath: opts.repoPath,
           repositoryId: repo.id,
           onAgentText: (chunk) => process.stdout.write(chunk),
+          reviewers: opts.reviewer,
         });
         console.log(`\n\nTask:     ${result.task.id} (${result.task.status})`);
         console.log(`Title:    ${result.plan.plan.title}`);

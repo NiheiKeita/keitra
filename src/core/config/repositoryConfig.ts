@@ -30,6 +30,19 @@ const AutoRetrySchema = z.object({
   max_attempts: z.number().int().min(0).max(5).default(2),
 });
 
+const ReviewSchema = z.object({
+  /**
+   * Who reviews a verified result before it's reported, by name: built-ins
+   * are claude-code, codex, copilot and gemini, and the user's config can
+   * add more. Empty turns review off.
+   */
+  reviewers: z.array(z.string()).default([]),
+  /** How many times review findings may send the work back to the worker. */
+  max_rounds: z.number().int().min(0).max(3).default(1),
+  /** Which findings send the work back: only "must", or "should" as well. */
+  block_on: z.enum(["must", "should"]).default("must"),
+});
+
 const RepositoryConfigSchema = z.object({
   /**
    * Where the working agent runs. "host" (default) keeps the original git
@@ -39,6 +52,7 @@ const RepositoryConfigSchema = z.object({
   runtime: z.enum(["host", "container"]).default("host"),
   container: RepositoryContainerSchema.default(() => RepositoryContainerSchema.parse({})),
   auto_retry: AutoRetrySchema.default(() => AutoRetrySchema.parse({})),
+  review: ReviewSchema.default(() => ReviewSchema.parse({})),
   base_branch: z.string().default("main"),
   default_skills: z.array(z.string()).default([]),
   path_rules: z.array(PathRuleSchema).default([]),

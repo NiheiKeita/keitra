@@ -19,6 +19,8 @@ import {
 } from "../src/core/secretary/secretaryFlow.js";
 import type { TaskContainerCoordinator } from "../src/core/container/taskContainerCoordinator.js";
 import type { ContainerVerifier, VerificationReport } from "../src/core/container/containerVerifier.js";
+import { ReviewService } from "../src/core/review/reviewService.js";
+import type { Reviewer } from "../src/core/review/reviewers.js";
 import { defaultConfig } from "../src/core/config/configLoader.js";
 import { ApprovalRepository } from "../src/core/db/repositories/approvalRepository.js";
 import { CommandRepository } from "../src/core/db/repositories/commandRepository.js";
@@ -179,11 +181,12 @@ describe("SecretaryFlow", () => {
       commitCount: 1,
       changedFiles: ["src/auth.ts"],
       forbiddenFilesChanged: [],
+      diff: "diff --git a/src/auth.ts b/src/auth.ts\n+fixed\n",
       test: passed === null ? null : { command: "npm test", passed, exitCode: passed ? 0 : 1, outputTail: output },
     };
   }
 
-  function containerFlow(reports: VerificationReport[]) {
+  function containerFlow(reports: VerificationReport[], reviewers: Reviewer[] = []) {
     const prepared: string[] = [];
     const containerNames: string[] = [];
     const workers: ScriptedAdapter[] = [];
@@ -198,6 +201,13 @@ describe("SecretaryFlow", () => {
       verifier: {
         verify: async () => reports[Math.min(verifications++, reports.length - 1)]!,
       } as unknown as ContainerVerifier,
+      reviewService: new ReviewService(events, new MessageService(messages, events)),
+      resolveReviewers: (names: string[]) =>
+        names.map((n) => {
+          const found = reviewers.find((r) => r.name === n);
+          if (!found) throw new Error(`unknown reviewer "${n}"`);
+          return found;
+        }),
       workerAdapterFactory: (name: string) => {
         containerNames.push(name);
         const worker = new ScriptedAdapter("claude-code", ["Done.", "Fixed it.", "Tried again."]);
@@ -207,6 +217,73 @@ describe("SecretaryFlow", () => {
     }));
     return { flow, prepared, containerNames, workers, verifications: () => verifications };
   }
+
+  function scriptedReviewer(name: string, answers: string[]): Reviewer & { prompts: string[] } {
+    const prompts: string[] = [];
+    return {
+      name,
+      prompts,
+      review: async (prompt: string) => {
+        prompts.push(prompt);
+        return answers[Math.min(prompts.length - 1, answers.length - 1)]!;
+      },
+    };
+  }
+
+  it("sends must-fix review findings back to the worker and reviews again", async () => {
+    useContainerRuntime();
+    const copilot = scriptedReviewer("copilot", [
+      JSON.stringify({
+        verdict: "changes_requested",
+        summary: "null check missing",
+        comments: [{ file: "src/auth.ts", line: 3, severity: "must", message: "token can be null" }],
+      }),
+      JSON.stringify({ verdict: "approve", summary: "ok", comments: [] }),
+    ]);
+    const { flow, workers } = containerFlow([verified(true)], [copilot]);
+    const result = await flow.ask("please fix the login bug", {
+      repoPath,
+      repositoryId: "repo-1",
+      reviewers: ["copilot"],
+    });
+    if (result.queued) throw new Error("expected the task to run immediately");
+
+    expect(copilot.prompts).toHaveLength(2);
+    expect(copilot.prompts[0]).toContain("+fixed");
+    expect(workers[0]!.prompts).toHaveLength(2);
+    expect(workers[0]!.prompts[1]).toContain("copilot: [must] src/auth.ts:3: token can be null");
+    expect(result.task.status).toBe("DONE");
+    const reviewerMessages = messages.listByTaskId(result.task.id).filter((m) => m.role === "reviewer");
+    expect(reviewerMessages).toHaveLength(2);
+  });
+
+  it("does not let a reviewer that fails to run sink a verified task", async () => {
+    useContainerRuntime();
+    const broken: Reviewer = {
+      name: "gemini",
+      review: async () => {
+        throw new Error("gemini: command not found");
+      },
+    };
+    const { flow, workers } = containerFlow([verified(true)], [broken]);
+    const result = await flow.ask("please fix the login bug", {
+      repoPath,
+      repositoryId: "repo-1",
+      reviewers: ["gemini"],
+    });
+    if (result.queued) throw new Error("expected the task to run immediately");
+    expect(workers[0]!.prompts).toHaveLength(1);
+    expect(result.task.status).toBe("DONE");
+  });
+
+  it("refuses an unknown reviewer before the worker starts", async () => {
+    useContainerRuntime();
+    const { flow, workers } = containerFlow([verified(true)]);
+    await expect(
+      flow.ask("please fix the login bug", { repoPath, repositoryId: "repo-1", reviewers: ["nobody"] }),
+    ).rejects.toThrow(/unknown reviewer/);
+    expect(workers).toHaveLength(0);
+  });
 
   it("retries with the test log when the outer check fails, then finishes when it passes", async () => {
     useContainerRuntime();

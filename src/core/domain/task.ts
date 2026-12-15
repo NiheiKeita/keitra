@@ -31,7 +31,7 @@ export interface Message {
   id: number;
   taskId: string;
   sessionId: string | null;
-  role: "user" | "agent" | "secretary" | "system";
+  role: "user" | "agent" | "secretary" | "system" | "reviewer";
   content: string;
   createdAt: string;
 }
