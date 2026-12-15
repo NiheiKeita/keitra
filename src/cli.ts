@@ -13,6 +13,13 @@ import { SecretaryPlanError } from "./core/secretary/secretary.js";
 import { ApprovalService } from "./core/approvals/approvalService.js";
 import { TaskCompletionCoordinator } from "./core/completion/taskCompletionCoordinator.js";
 import { MacNotifier } from "./core/notify/macNotifier.js";
+import {
+  ContainerRuntime,
+  CONTAINER_WORKSPACE,
+  containerNameFor,
+} from "./core/container/containerRuntime.js";
+import { selectAuthEnv } from "./core/container/containerEnv.js";
+import { agentCommandInContainer } from "./core/container/containerAgent.js";
 
 // `src/cli.ts` and its compiled `dist/cli.js` are both direct children of the
 // package root, so `<here>/../skills` resolves to `<root>/skills` either way.
@@ -48,7 +55,7 @@ program
     core.close();
     let allOk = true;
     for (const check of checks) {
-      const icon = check.ok ? "✓" : "✗";
+      const icon = check.optional ? "!" : check.ok ? "✓" : "✗";
       console.log(`${icon} ${check.name}: ${check.detail}`);
       if (!check.ok) allOk = false;
     }
@@ -79,6 +86,58 @@ program
       console.log(`\n[stopReason: ${result.stopReason}]`);
     } finally {
       await adapter.stop();
+      core.close();
+    }
+  });
+
+program
+  .command("container:test")
+  .description("Start a throwaway worker container and send one ACP round trip to Claude Code inside it")
+  .argument("<message>", "message to send")
+  .option("--data-dir <path>", "override the data directory (default: ~/.keitra)")
+  .option("--image <image>", "worker image (default: config container.default_image)")
+  .action(async (message: string, opts: { dataDir?: string; image?: string }) => {
+    const core = KeitraCore.open(opts.dataDir);
+    const runtime = new ContainerRuntime();
+    const name = containerNameFor(`test-${Date.now()}`);
+    const containerConfig = core.config.container;
+    let adapter: ClaudeCodeAdapter | null = null;
+    try {
+      const available = await runtime.isAvailable();
+      if (!available.ok) {
+        console.error(`Docker is not available: ${available.detail}`);
+        process.exitCode = 1;
+        return;
+      }
+      await runtime.create({
+        name,
+        image: opts.image ?? containerConfig.default_image,
+        taskId: "container-test",
+        mounts: [],
+        network: "default",
+        memory: containerConfig.memory,
+        cpus: containerConfig.cpus,
+        pidsLimit: containerConfig.pids_limit,
+      });
+      await runtime.start(name);
+      console.log(`Started ${name}`);
+      const forwardEnv = selectAuthEnv(containerConfig.auth_env);
+      const { command, args } = agentCommandInContainer("claude-code", name, forwardEnv);
+      adapter = new ClaudeCodeAdapter({ logsDir: core.paths.logsDir, command, args });
+      const caps = await adapter.initialize();
+      console.log(`Connected to ${caps.agentName} (protocol v${caps.protocolVersion}) inside the container`);
+      const { sessionId } = await adapter.newSession({ cwd: CONTAINER_WORKSPACE });
+      adapter.onUpdate(sessionId, (update: SessionUpdate) => {
+        if (update.sessionUpdate === "agent_message_chunk") {
+          const content = (update as { content?: { text?: string } }).content;
+          if (content?.text) process.stdout.write(content.text);
+        }
+      });
+      const result = await adapter.prompt(sessionId, message);
+      console.log(`\n[stopReason: ${result.stopReason}]`);
+    } finally {
+      await adapter?.stop();
+      await runtime.remove(name).catch(() => undefined);
       core.close();
     }
   });

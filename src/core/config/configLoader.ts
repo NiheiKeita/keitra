@@ -3,6 +3,20 @@ import { dirname } from "node:path";
 import { parse, stringify } from "yaml";
 import { z } from "zod";
 
+const ContainerConfigSchema = z.object({
+  /** Image used for worker containers unless a repository overrides it. */
+  default_image: z.string().default("keitra/worker:latest"),
+  /** Env var names forwarded into worker containers per exec (model auth only). */
+  auth_env: z.array(z.string()).default(["CLAUDE_CODE_OAUTH_TOKEN"]),
+  memory: z.string().default("4g"),
+  cpus: z.number().positive().default(2),
+  pids_limit: z.number().int().positive().default(512),
+  /** Largest bundle Keitra will import from a worker container, in bytes. */
+  max_bundle_bytes: z.number().int().positive().default(50 * 1024 * 1024),
+});
+
+export type ContainerConfig = z.infer<typeof ContainerConfigSchema>;
+
 const ConfigSchema = z.object({
   data_dir: z.string(),
   worktree_root: z.string(),
@@ -10,6 +24,7 @@ const ConfigSchema = z.object({
   max_running_agents: z.number().int().positive().default(3),
   max_strong_models: z.number().int().positive().default(1),
   max_tasks_per_repository: z.number().int().positive().default(2),
+  container: ContainerConfigSchema.default(() => ContainerConfigSchema.parse({})),
 });
 
 export type KeitraConfig = z.infer<typeof ConfigSchema>;

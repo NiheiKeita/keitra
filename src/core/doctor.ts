@@ -5,6 +5,8 @@ export interface DoctorCheck {
   name: string;
   ok: boolean;
   detail: string;
+  /** Set when the check failed but only matters for an optional feature. */
+  optional?: boolean;
 }
 
 function checkNodeVersion(): DoctorCheck {
@@ -40,6 +42,28 @@ function checkDatabase(dbPath: string): DoctorCheck {
   }
 }
 
+/**
+ * Docker is only needed for `runtime: container` repositories, so a missing
+ * Docker is reported but marked optional (it does not fail `doctor`).
+ */
+export function checkDocker(
+  run: (args: string[]) => string = (args) =>
+    execFileSync("docker", args, { encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"], timeout: 10_000 }),
+): DoctorCheck {
+  try {
+    const version = run(["version", "--format", "{{.Server.Version}}"]).trim();
+    return { name: "Docker (container runtime)", ok: true, detail: `server ${version}` };
+  } catch (err) {
+    const message = err instanceof Error ? err.message.split("\n")[0] : String(err);
+    return {
+      name: "Docker (container runtime)",
+      ok: true,
+      optional: true,
+      detail: `unavailable, only needed for runtime: container (${message})`,
+    };
+  }
+}
+
 export function runDoctor(dbPath: string): DoctorCheck[] {
-  return [checkNodeVersion(), checkCommandOnPath("claude"), checkDatabase(dbPath)];
+  return [checkNodeVersion(), checkCommandOnPath("claude"), checkDatabase(dbPath), checkDocker()];
 }

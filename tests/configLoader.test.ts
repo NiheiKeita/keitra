@@ -29,4 +29,10 @@ describe("configLoader", () => {
     const loaded = loadConfig(configPath, dir);
     expect(loaded.branch_prefix).toBe("keitra");
   });
+
+  it("has container defaults that forward only the Claude OAuth token", () => {
+    const loaded = loadConfig(join(dir, "missing.yaml"), dir);
+    expect(loaded.container.auth_env).toEqual(["CLAUDE_CODE_OAUTH_TOKEN"]);
+    expect(loaded.container.default_image).toBe("keitra/worker:latest");
+  });
 });
