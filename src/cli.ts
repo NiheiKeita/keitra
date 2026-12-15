@@ -21,11 +21,13 @@ import {
 import { selectAuthEnv } from "./core/container/containerEnv.js";
 import { agentCommandInContainer } from "./core/container/containerAgent.js";
 import type { ContainerModeDeps } from "./core/secretary/secretaryFlow.js";
+import { branchFromIncoming, hasIncomingResult, incomingDiff } from "./core/container/incomingResult.js";
 
 /** Working agents for `runtime: container` repositories run via `docker exec` in the task container. */
 function containerModeFor(core: KeitraCore, agent: "claude-code" | "codex" = "claude-code"): ContainerModeDeps {
   return {
     coordinator: core.taskContainers,
+    verifier: core.containerVerifier,
     workerAdapterFactory: (containerName: string) => {
       const { command, args } = agentCommandInContainer(
         agent,
@@ -394,6 +396,55 @@ program
       });
       console.log(`Task ${task.id} is now ${task.status}`);
       core.close();
+    },
+  );
+
+program
+  .command("task:diff")
+  .description("Show the verified changes of a container task (refs/keitra/incoming/<id>)")
+  .argument("<id>", "task id")
+  .option("--stat", "show only the changed-files summary")
+  .option("--repo-path <path>", "repository path (default: cwd)", process.cwd())
+  .option("--data-dir <path>", "override the data directory (default: ~/.keitra)")
+  .action(async (id: string, opts: { stat?: boolean; repoPath: string; dataDir?: string }) => {
+    const core = KeitraCore.open(opts.dataDir);
+    try {
+      const worker = core.containers.latestWorker(id);
+      if (!worker?.baseCommit || !(await hasIncomingResult(opts.repoPath, id))) {
+        console.error(`Task ${id} has no verified container result yet.`);
+        process.exitCode = 1;
+        return;
+      }
+      process.stdout.write(await incomingDiff(opts.repoPath, id, worker.baseCommit, { stat: opts.stat }));
+    } finally {
+      core.close();
+    }
+  });
+
+program
+  .command("task:checkout")
+  .description("Create a local branch from a container task's verified result (does not switch to it)")
+  .argument("<id>", "task id")
+  .option("-b, --branch <name>", "branch name (default: the task's branch)")
+  .option("--force", "overwrite the branch if it already exists")
+  .option("--repo-path <path>", "repository path (default: cwd)", process.cwd())
+  .option("--data-dir <path>", "override the data directory (default: ~/.keitra)")
+  .action(
+    async (id: string, opts: { branch?: string; force?: boolean; repoPath: string; dataDir?: string }) => {
+      const core = KeitraCore.open(opts.dataDir);
+      try {
+        const task = core.taskService.get(id);
+        const branch = opts.branch ?? task.branchName;
+        if (!branch || !(await hasIncomingResult(opts.repoPath, id))) {
+          console.error(`Task ${id} has no verified container result yet.`);
+          process.exitCode = 1;
+          return;
+        }
+        await branchFromIncoming(opts.repoPath, id, branch, { force: opts.force });
+        console.log(`Created branch ${branch}. Switch to it with: git switch ${branch}`);
+      } finally {
+        core.close();
+      }
     },
   );
 

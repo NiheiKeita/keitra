@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ContainerRuntime } from "../src/core/container/containerRuntime.js";
 import { LocalDocker } from "./helpers/localDocker.js";
 import { ExchangeError, WorkspaceExchange } from "../src/core/container/workspaceExchange.js";
+import { branchFromIncoming, hasIncomingResult, incomingDiff, incomingRefFor } from "../src/core/container/incomingResult.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -133,5 +134,37 @@ describe("WorkspaceExchange", () => {
 
   it("refuses unsafe branch names", async () => {
     await expect(exchange.createSeedBundle(repoPath, "main;rm -rf /", taskId)).rejects.toThrow();
+  });
+});
+
+describe("incoming results", () => {
+  it("diffs and branches from refs/keitra/incoming without touching the checkout", async () => {
+    const root = mkdtempSync(join(tmpdir(), "keitra-incoming-"));
+    try {
+      await git(root, "init", "-b", "main");
+      await git(root, "config", "user.email", "test@example.com");
+      await git(root, "config", "user.name", "Test");
+      writeFileSync(join(root, "a.txt"), "1\n");
+      await git(root, "add", ".");
+      await git(root, "commit", "-m", "base");
+      const base = await git(root, "rev-parse", "HEAD");
+      await git(root, "switch", "-c", "work");
+      writeFileSync(join(root, "a.txt"), "2\n");
+      await git(root, "commit", "-am", "change");
+      await git(root, "update-ref", incomingRefFor("t1"), "HEAD");
+      await git(root, "switch", "main");
+      await git(root, "branch", "-D", "work");
+
+      expect(await hasIncomingResult(root, "t1")).toBe(true);
+      expect(await hasIncomingResult(root, "t2")).toBe(false);
+      expect(await incomingDiff(root, "t1", base)).toContain("+2");
+      await branchFromIncoming(root, "t1", "keitra/t1-change");
+      expect(await git(root, "show", "keitra/t1-change:a.txt")).toBe("2");
+      expect(await git(root, "branch", "--show-current")).toBe("main");
+      await expect(branchFromIncoming(root, "t1", "bad..name")).rejects.toThrow();
+      expect(() => incomingRefFor("../x")).toThrow();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

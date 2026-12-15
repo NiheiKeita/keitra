@@ -10,8 +10,9 @@ import type { Notifier } from "../notify/notifier.js";
 import type { AgentAdapter } from "../agent/agentAdapter.js";
 import { WorktreeManager } from "../git/worktreeManager.js";
 import { runTestCommand } from "./testRunner.js";
-import { evaluateCompletion } from "./completionEvaluator.js";
+import { evaluateCompletion, type CompletionOutcome } from "./completionEvaluator.js";
 import { Secretary } from "../secretary/secretary.js";
+import type { VerificationReport } from "../container/containerVerifier.js";
 
 export interface CompletionInput {
   task: Task;
@@ -73,7 +74,51 @@ export class TaskCompletionCoordinator {
       pendingApprovals,
       forbiddenFilesChanged,
     });
+    return this.apply(task, repoPath, outcome, changedFiles, testResult);
+  }
 
+  /**
+   * Same decision for a runtime: container task, from the outer side's
+   * VerificationReport instead of the worktree. The worker's own claims
+   * about tests are not used.
+   */
+  async applyContainerResult(input: CompletionInput & { report: VerificationReport }): Promise<Task> {
+    const { task, repoPath, stopReason, report } = input;
+    const pendingApprovals = this.approvals.countPending(task.id);
+    let outcome: CompletionOutcome;
+    let changedFiles: string[] = [];
+    let testResult: { passed: boolean } | null = null;
+    if (report.kind === "verified") {
+      changedFiles = report.changedFiles;
+      testResult = report.test ? { passed: report.test.passed } : null;
+      outcome = evaluateCompletion({
+        stopReason,
+        testResult,
+        pendingApprovals,
+        forbiddenFilesChanged: report.forbiddenFilesChanged,
+      });
+    } else {
+      outcome = evaluateCompletion({ stopReason, testResult: null, pendingApprovals, forbiddenFilesChanged: [] });
+      if (outcome.status === "DONE" && report.kind === "uncommitted") {
+        outcome = { status: "FAILED", reason: `uncommitted changes left in the container: ${report.files.join(", ")}` };
+      } else if (outcome.status === "DONE" && report.kind === "rejected") {
+        outcome = { status: "FAILED", reason: `result rejected: ${report.reason}` };
+      }
+    }
+    // Lets the summary name the cause when the retries didn't fix it.
+    const details =
+      report.kind === "verified" && report.test && !report.test.passed ? report.test.outputTail.slice(-1500) : undefined;
+    return this.apply(task, repoPath, outcome, changedFiles, testResult, details);
+  }
+
+  private async apply(
+    task: Task,
+    repoPath: string,
+    outcome: CompletionOutcome,
+    changedFiles: string[],
+    testResult: { passed: boolean } | null,
+    details?: string,
+  ): Promise<Task> {
     if (outcome.status === "WAITING_USER") {
       // ApprovalService already transitions to WAITING_USER when it first
       // detects a pending approval; nothing further to do here.
@@ -99,7 +144,7 @@ export class TaskCompletionCoordinator {
       });
     }
 
-    await this.recordSummary(updated, repoPath, changedFiles, testResult, outcome);
+    await this.recordSummary(updated, repoPath, changedFiles, testResult, outcome, details);
     this.notify(updated, outcome);
     return updated;
   }
@@ -110,6 +155,7 @@ export class TaskCompletionCoordinator {
     changedFiles: string[],
     testResult: { passed: boolean } | null,
     outcome: { status: "DONE" } | { status: "FAILED"; reason: string },
+    details?: string,
   ): Promise<void> {
     const secretary = new Secretary(this.secretaryAdapterFactory(), this.secretarySkillPath);
     const context = [
@@ -117,6 +163,7 @@ export class TaskCompletionCoordinator {
       `結果: ${outcome.status}${outcome.status === "FAILED" ? ` (${outcome.reason})` : ""}`,
       `変更ファイル: ${changedFiles.length ? changedFiles.join(", ") : "(なし)"}`,
       `テスト結果: ${testResult ? (testResult.passed ? "成功" : "失敗") : "(test_command未設定)"}`,
+      ...(details ? ["テスト出力の末尾:", details] : []),
     ].join("\n");
 
     const summary = await secretary.summarize(context, { cwd: repoPath });

@@ -10,6 +10,11 @@ import type { TaskCompletionCoordinator } from "../completion/taskCompletionCoor
 import type { ConcurrencyGate } from "../concurrency/concurrencyGate.js";
 import { loadRepositoryConfig } from "../config/repositoryConfig.js";
 import type { TaskContainerCoordinator } from "../container/taskContainerCoordinator.js";
+import {
+  isRetriable,
+  type ContainerVerifier,
+  type VerificationReport,
+} from "../container/containerVerifier.js";
 import { CONTAINER_WORKSPACE, containerNameFor } from "../container/containerRuntime.js";
 import { Secretary, type SecretaryPlanResult } from "./secretary.js";
 
@@ -34,6 +39,7 @@ export interface QueuedResult {
  */
 export interface ContainerModeDeps {
   coordinator: TaskContainerCoordinator;
+  verifier: ContainerVerifier;
   /** Builds the working agent so it runs inside the named task container. */
   workerAdapterFactory: (containerName: string) => AgentAdapter;
 }
@@ -45,6 +51,29 @@ export class ContainerModeUnavailableError extends Error {
     );
     this.name = "ContainerModeUnavailableError";
   }
+}
+
+/** What the worker is told when the outer check fails in a way it can fix. */
+export function retryPromptFor(report: VerificationReport): string {
+  if (report.kind === "uncommitted") {
+    return [
+      "外側の検証で、コミットされていない変更が見つかりました。",
+      `対象: ${report.files.join(", ")}`,
+      "必要な変更はコミットし、不要なものは取り消してください。コミットだけが取り込まれます。",
+    ].join("\n");
+  }
+  if (report.kind === "verified" && report.test && !report.test.passed) {
+    return [
+      `外側の検証でテストが失敗しました（コマンド: ${report.test.command}、終了コード: ${report.test.exitCode}）。`,
+      "テストはネットワークを切った新しいコンテナで、あなたのコミットだけを使って実行しています。",
+      "出力の末尾:",
+      "```",
+      report.test.outputTail,
+      "```",
+      "原因を直してコミットしてください。テストを消したり弱めたりはしないでください。",
+    ].join("\n");
+  }
+  throw new Error(`not a retriable verification result: ${report.kind}`);
 }
 
 export interface AskOptions {
@@ -309,26 +338,59 @@ export class SecretaryFlow {
       "secretary",
     );
 
-    // Written to the DB while it streams so the TUI shows the reply live.
-    const agentMessage = this.messageService.stream(
-      { taskId: task.id, sessionId: session.id, role: "agent" },
-      "claude-code",
-    );
+    // Each turn's reply is written to the DB while it streams, so the TUI shows it live.
+    let agentMessage: ReturnType<MessageService["stream"]> | null = null;
     worker.onUpdate(sessionId, (update) => {
       if (update.sessionUpdate === "agent_message_chunk") {
         const content = (update as { content?: { text?: string } }).content;
         const text = content?.text ?? "";
-        agentMessage.append(text);
+        agentMessage?.append(text);
         opts.onAgentText?.(text);
       }
     });
+    const runTurn = async (message: string): Promise<string> => {
+      agentMessage = this.messageService.stream(
+        { taskId: task.id, sessionId: session.id, role: "agent" },
+        "claude-code",
+      );
+      try {
+        return (await worker.prompt(sessionId, message)).stopReason;
+      } finally {
+        agentMessage.finish();
+        agentMessage = null;
+      }
+    };
 
+    const repositoryConfig = loadRepositoryConfig(opts.repoPath);
     let stopReason: string;
+    let report: VerificationReport | null = null;
     try {
-      const promptResult = await worker.prompt(sessionId, opts.description || opts.userRequest);
-      stopReason = promptResult.stopReason;
+      stopReason = await runTurn(opts.description || opts.userRequest);
+      if (inContainer) {
+        // The outer check, and the automatic retries it allows.
+        const verifier = this.containerMode!.verifier;
+        report = await verifier.verify(this.taskService.get(task.id), opts.repoPath, repositoryConfig);
+        for (
+          let attempt = 1;
+          attempt <= repositoryConfig.auto_retry.max_attempts && stopReason === "end_turn" && isRetriable(report);
+          attempt++
+        ) {
+          const retryPrompt = retryPromptFor(report);
+          this.events.append({
+            event: "AUTO_RETRY_STARTED",
+            taskId: task.id,
+            actor: "secretary",
+            data: { attempt, maxAttempts: repositoryConfig.auto_retry.max_attempts, reason: report.kind },
+          });
+          this.messageService.send(
+            { taskId: task.id, sessionId: session.id, role: "secretary", content: retryPrompt },
+            "secretary",
+          );
+          stopReason = await runTurn(retryPrompt);
+          report = await verifier.verify(this.taskService.get(task.id), opts.repoPath, repositoryConfig);
+        }
+      }
     } finally {
-      agentMessage.finish();
       this.sessions.updateStatus(session.id, "stopped");
       this.events.append({
         event: "AGENT_SESSION_ENDED",
@@ -340,13 +402,15 @@ export class SecretaryFlow {
       await worker.stop();
     }
 
-    const repositoryConfig = loadRepositoryConfig(opts.repoPath);
-    const finalTask = await this.completionCoordinator.evaluateAndApply({
+    const completionInput = {
       task: this.taskService.get(task.id),
       repoPath: opts.repoPath,
       repositoryConfig,
       stopReason,
-    });
+    };
+    const finalTask = report
+      ? await this.completionCoordinator.applyContainerResult({ ...completionInput, report })
+      : await this.completionCoordinator.evaluateAndApply(completionInput);
 
     return { task: finalTask, stopReason };
   }

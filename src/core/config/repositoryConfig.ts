@@ -21,6 +21,15 @@ const RepositoryContainerSchema = z.object({
 
 export type RepositoryContainerConfig = z.infer<typeof RepositoryContainerSchema>;
 
+const AutoRetrySchema = z.object({
+  /**
+   * When the outer verification fails in a way the worker can fix (tests
+   * fail, work left uncommitted), send it the log and let it try again,
+   * up to this many extra turns. 0 turns it off. runtime: container only.
+   */
+  max_attempts: z.number().int().min(0).max(5).default(2),
+});
+
 const RepositoryConfigSchema = z.object({
   /**
    * Where the working agent runs. "host" (default) keeps the original git
@@ -29,6 +38,7 @@ const RepositoryConfigSchema = z.object({
    */
   runtime: z.enum(["host", "container"]).default("host"),
   container: RepositoryContainerSchema.default(() => RepositoryContainerSchema.parse({})),
+  auto_retry: AutoRetrySchema.default(() => AutoRetrySchema.parse({})),
   base_branch: z.string().default("main"),
   default_skills: z.array(z.string()).default([]),
   path_rules: z.array(PathRuleSchema).default([]),

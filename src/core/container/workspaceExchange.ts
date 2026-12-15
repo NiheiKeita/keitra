@@ -83,12 +83,34 @@ export class WorkspaceExchange {
     return { root, inDir, outDir };
   }
 
-  mountsFor(taskId: string): Mount[] {
+  /** The verify container gets /out read-only: it only reads the result bundle. */
+  mountsFor(taskId: string, opts: { outReadOnly?: boolean } = {}): Mount[] {
     const dirs = this.dirsFor(taskId);
     return [
       { hostPath: dirs.inDir, containerPath: CONTAINER_IN, readOnly: true },
-      { hostPath: dirs.outDir, containerPath: CONTAINER_OUT, readOnly: false },
+      { hostPath: dirs.outDir, containerPath: CONTAINER_OUT, readOnly: opts.outReadOnly ?? false },
     ];
+  }
+
+  /**
+   * Builds the verify container's /workspace from the same seed plus the
+   * worker's result bundle, checked out detached at the result head.
+   */
+  async seedVerifyWorkspace(containerName: string, opts: { baseBranch: string; headCommit: string }): Promise<void> {
+    assertSafeRef(opts.baseBranch);
+    if (!/^[0-9a-f]{40,64}$/.test(opts.headCommit)) {
+      throw new ExchangeError(`invalid head commit: ${opts.headCommit}`);
+    }
+    const ws = CONTAINER_WORKSPACE;
+    const steps: string[][] = [
+      ["git", "clone", "--branch", opts.baseBranch, `${CONTAINER_IN}/${SEED_BUNDLE}`, ws],
+      ["git", "-C", ws, "remote", "remove", "origin"],
+      ["git", "-C", ws, "fetch", "--no-tags", `${CONTAINER_OUT}/${RESULT_BUNDLE}`, "HEAD"],
+      ["git", "-C", ws, "checkout", "--detach", opts.headCommit],
+    ];
+    for (const step of steps) {
+      await this.runtime.execOrThrow(containerName, step, { workdir: "/" });
+    }
   }
 
   /** Host directory whose `.keitra/` subfolder is copied into the workspace by injectKeitraFiles. */

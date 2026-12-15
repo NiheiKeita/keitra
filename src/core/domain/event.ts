@@ -33,6 +33,10 @@ export const EVENT_TYPES = [
   "CONTAINER_REMOVED",
   "WORKSPACE_PREPARED",
   "SETUP_COMMAND_FINISHED",
+  "BUNDLE_IMPORTED",
+  "BUNDLE_REJECTED",
+  "VERIFICATION_RESULT",
+  "AUTO_RETRY_STARTED",
 ] as const;
 
 export type EventType = (typeof EVENT_TYPES)[number];

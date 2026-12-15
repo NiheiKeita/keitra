@@ -77,6 +77,14 @@ export class ContainerRepository {
     return row ? toRecord(row) : null;
   }
 
+  /** The task's most recent worker, removed or not (its base commit outlives the container). */
+  latestWorker(taskId: string): ContainerRecord | null {
+    const row = this.db
+      .prepare(`SELECT * FROM containers WHERE task_id = ? AND purpose = 'worker' ORDER BY id DESC LIMIT 1`)
+      .get(taskId) as ContainerRow | undefined;
+    return row ? toRecord(row) : null;
+  }
+
   listActive(): ContainerRecord[] {
     const rows = this.db
       .prepare(`SELECT * FROM containers WHERE status != 'removed' ORDER BY id ASC`)

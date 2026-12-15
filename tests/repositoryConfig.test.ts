@@ -25,6 +25,7 @@ describe("loadRepositoryConfig", () => {
       forbidden_paths: [],
       runtime: "host",
       container: { image: null, setup_command: null, network: "default", memory: null, cpus: null },
+      auto_retry: { max_attempts: 2 },
     });
   });
 

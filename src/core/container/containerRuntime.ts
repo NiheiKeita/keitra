@@ -229,6 +229,11 @@ export class ContainerRuntime {
     }
   }
 
+  /** Cuts a running container off the network (used before running tests). */
+  async disconnectNetwork(name: string, network = "bridge"): Promise<void> {
+    await this.mustRun(["network", "disconnect", "--force", network, name], "docker network disconnect");
+  }
+
   async exists(name: string): Promise<boolean> {
     const result = await this.docker.run(["inspect", "--format", "{{.Name}}", name]);
     return result.exitCode === 0;

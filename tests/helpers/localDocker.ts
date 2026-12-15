@@ -13,7 +13,10 @@ const execFileAsync = promisify(execFile);
 export class LocalDocker implements DockerExecutor {
   calls: string[][] = [];
   readonly containers = new Set<string>();
-  constructor(private readonly map: Record<string, string>) {}
+  /** A fixed mapping, or one per container (worker and verify containers need their own /workspace). */
+  constructor(private readonly mapping: Record<string, string> | ((container: string) => Record<string, string>)) {}
+
+  private map: Record<string, string> = {};
 
   private translate(value: string): string {
     // Only whole leading path segments, so "/workspace/.git/info" keeps its "/info".
@@ -42,9 +45,11 @@ export class LocalDocker implements DockerExecutor {
     // exec [-i] -w <dir> [-e NAME]... <container> <command...>
     let i = 1;
     if (args[i] === "-i") i++;
-    const cwd = this.translate(args[i + 1]!);
+    const workdir = args[i + 1]!;
     i += 2;
     while (args[i] === "-e") i += 2;
+    this.map = typeof this.mapping === "function" ? this.mapping(args[i]!) : this.mapping;
+    const cwd = this.translate(workdir);
     const [command, ...rest] = args.slice(i + 1).map((a) => this.translate(a));
     mkdirSync(cwd, { recursive: true });
     try {
