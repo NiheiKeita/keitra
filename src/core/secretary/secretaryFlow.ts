@@ -250,30 +250,31 @@ export class SecretaryFlow {
       data: {},
     });
 
-    let agentResponse = "";
-    worker.onUpdate(sessionId, (update) => {
-      if (update.sessionUpdate === "agent_message_chunk") {
-        const content = (update as { content?: { text?: string } }).content;
-        const text = content?.text ?? "";
-        agentResponse += text;
-        opts.onAgentText?.(text);
-      }
-    });
-
     this.messageService.send(
       { taskId: task.id, sessionId: session.id, role: "secretary", content: opts.description },
       "secretary",
     );
+
+    // Written to the DB while it streams so the TUI shows the reply live.
+    const agentMessage = this.messageService.stream(
+      { taskId: task.id, sessionId: session.id, role: "agent" },
+      "claude-code",
+    );
+    worker.onUpdate(sessionId, (update) => {
+      if (update.sessionUpdate === "agent_message_chunk") {
+        const content = (update as { content?: { text?: string } }).content;
+        const text = content?.text ?? "";
+        agentMessage.append(text);
+        opts.onAgentText?.(text);
+      }
+    });
 
     let stopReason: string;
     try {
       const promptResult = await worker.prompt(sessionId, opts.description || opts.userRequest);
       stopReason = promptResult.stopReason;
     } finally {
-      this.messageService.send(
-        { taskId: task.id, sessionId: session.id, role: "agent", content: agentResponse },
-        "claude-code",
-      );
+      agentMessage.finish();
       this.sessions.updateStatus(session.id, "stopped");
       this.events.append({
         event: "AGENT_SESSION_ENDED",
