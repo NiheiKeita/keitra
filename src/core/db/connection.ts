@@ -25,6 +25,9 @@ function ensureMigrations(db: KeitraDatabase): void {
   if (!taskColumns.some((column) => column.name === "archived_at")) {
     db.exec(`ALTER TABLE tasks ADD COLUMN archived_at TEXT`);
   }
+  if (!taskColumns.some((column) => column.name === "waiting_kind")) {
+    db.exec(`ALTER TABLE tasks ADD COLUMN waiting_kind TEXT`);
+  }
   // Lives here rather than in schema.sql because databases created before
   // `archived_at` existed only get that column from the ALTER above.
   db.exec(`CREATE INDEX IF NOT EXISTS idx_tasks_active ON tasks(archived_at, created_at)`);

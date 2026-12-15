@@ -13,6 +13,7 @@ CREATE TABLE IF NOT EXISTS tasks (
   title TEXT NOT NULL,
   description TEXT NOT NULL DEFAULT '',
   status TEXT NOT NULL DEFAULT 'QUEUED',
+  waiting_kind TEXT,
   priority TEXT NOT NULL DEFAULT 'normal',
   agent TEXT NOT NULL DEFAULT 'claude-code',
   branch_name TEXT,
@@ -134,3 +135,24 @@ CREATE TABLE IF NOT EXISTS containers (
 );
 
 CREATE INDEX IF NOT EXISTS idx_containers_task_id ON containers(task_id);
+
+-- Things Keitra does outside the machine on the user's behalf (push, PR).
+-- Proposed by the secretary; only a user action through the CLI or TUI can
+-- approve one. approved_hash pins the exact payload the user approved.
+CREATE TABLE IF NOT EXISTS outbound_actions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  task_id TEXT NOT NULL REFERENCES tasks(id),
+  kind TEXT NOT NULL,
+  payload_json TEXT NOT NULL,
+  payload_hash TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'proposed',
+  proposed_by TEXT NOT NULL,
+  approved_hash TEXT,
+  decided_by TEXT,
+  decided_at TEXT,
+  result_json TEXT,
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_outbound_actions_task ON outbound_actions(task_id, id);

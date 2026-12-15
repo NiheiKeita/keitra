@@ -21,6 +21,10 @@ import { WorkspaceExchange } from "./container/workspaceExchange.js";
 import { TaskContainerCoordinator } from "./container/taskContainerCoordinator.js";
 import { ContainerVerifier } from "./container/containerVerifier.js";
 import { ReviewService } from "./review/reviewService.js";
+import { OutboundActionRepository } from "./db/repositories/outboundActionRepository.js";
+import { OutboundActionService } from "./outbound/outboundActionService.js";
+import { GitHubPublisher } from "./outbound/githubPublisher.js";
+import { loadRepositoryConfig } from "./config/repositoryConfig.js";
 
 export interface KeitraPaths {
   dataDir: string;
@@ -64,6 +68,9 @@ export class KeitraCore {
   readonly taskContainers: TaskContainerCoordinator;
   readonly containerVerifier: ContainerVerifier;
   readonly reviewService: ReviewService;
+  readonly outboundActions: OutboundActionRepository;
+  /** Push/PR proposals; only the user's approve() lets one run. */
+  readonly outbound: OutboundActionService;
   /** Changes whenever the DB may have changed; see createDataVersionReader. */
   readonly dataVersion: () => string;
 
@@ -121,6 +128,20 @@ export class KeitraCore {
       config,
     );
     this.reviewService = new ReviewService(this.events, this.messageService);
+    this.outboundActions = new OutboundActionRepository(db);
+    this.outbound = new OutboundActionService(
+      this.outboundActions,
+      this.events,
+      this.taskService,
+      this.messageService,
+      (taskId) => {
+        const repo = this.repositories.getById(this.tasks.getById(taskId).repositoryId);
+        return new GitHubPublisher(repo.path, {
+          branchPrefix: config.branch_prefix,
+          protectedBranches: [loadRepositoryConfig(repo.path).base_branch],
+        });
+      },
+    );
     // Only touch Docker when the task actually had a container.
     this.taskWorktrees.setContainerCleanup(async (taskId, actor, reason) => {
       if (this.containers.listActive().some((c) => c.taskId === taskId)) {

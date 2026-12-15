@@ -43,6 +43,18 @@ const ReviewSchema = z.object({
   block_on: z.enum(["must", "should"]).default("must"),
 });
 
+const PublishSchema = z.object({
+  /**
+   * What Keitra does with a verified result that has commits. "propose_pr"
+   * prepares a push and a pull request and waits for the user's approval
+   * (`keitra outbound:approve` or the TUI); "none" keeps it local.
+   * runtime: container only.
+   */
+  mode: z.enum(["propose_pr", "none"]).default("propose_pr"),
+  draft: z.boolean().default(true),
+  remote: z.string().regex(/^[A-Za-z0-9._-]+$/).default("origin"),
+});
+
 const RepositoryConfigSchema = z.object({
   /**
    * Where the working agent runs. "host" (default) keeps the original git
@@ -53,6 +65,7 @@ const RepositoryConfigSchema = z.object({
   container: RepositoryContainerSchema.default(() => RepositoryContainerSchema.parse({})),
   auto_retry: AutoRetrySchema.default(() => AutoRetrySchema.parse({})),
   review: ReviewSchema.default(() => ReviewSchema.parse({})),
+  publish: PublishSchema.default(() => PublishSchema.parse({})),
   base_branch: z.string().default("main"),
   default_skills: z.array(z.string()).default([]),
   path_rules: z.array(PathRuleSchema).default([]),

@@ -1,5 +1,5 @@
 import { canTransition } from "../domain/status.js";
-import type { TaskStatus } from "../domain/status.js";
+import type { TaskStatus, WaitingKind } from "../domain/status.js";
 import type { NewTask, Task, TaskPriority } from "../domain/task.js";
 import type { TaskRepository } from "../db/repositories/taskRepository.js";
 import type { EventRepository } from "../db/repositories/eventRepository.js";
@@ -41,17 +41,21 @@ export class TaskService {
     return this.tasks.listArchived();
   }
 
-  transition(id: string, to: TaskStatus, opts: { actor: string; reason?: string }): Task {
+  transition(
+    id: string,
+    to: TaskStatus,
+    opts: { actor: string; reason?: string; waitingKind?: WaitingKind },
+  ): Task {
     const task = this.tasks.getById(id);
     if (!canTransition(task.status, to)) {
       throw new InvalidTransitionError(task.status, to);
     }
-    const updated = this.tasks.updateStatus(id, to);
+    const updated = this.tasks.updateStatus(id, to, opts.waitingKind ?? null);
     this.events.append({
       event: "TASK_STATUS_CHANGED",
       taskId: id,
       actor: opts.actor,
-      data: { from: task.status, to, reason: opts.reason },
+      data: { from: task.status, to, reason: opts.reason, waitingKind: updated.waitingKind ?? undefined },
     });
     return updated;
   }

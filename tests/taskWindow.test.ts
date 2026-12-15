@@ -9,6 +9,7 @@ function makeTasks(count: number): Task[] {
     title: `Task ${i}`,
     description: "",
     status: "QUEUED",
+    waitingKind: null,
     priority: "normal",
     agent: "claude-code",
     branchName: null,

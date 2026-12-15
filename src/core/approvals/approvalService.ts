@@ -98,6 +98,7 @@ export class ApprovalService {
 
     this.taskService.transition(taskId, "WAITING_USER", {
       actor: "policy",
+      waitingKind: "approval",
       reason: `approval required: ${request.toolCall?.title ?? "tool call"}`,
     });
     this.notifier.notify(

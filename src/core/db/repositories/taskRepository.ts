@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { KeitraDatabase } from "../connection.js";
 import type { NewTask, Task } from "../../domain/task.js";
-import type { TaskStatus } from "../../domain/status.js";
+import type { TaskStatus, WaitingKind } from "../../domain/status.js";
 
 interface TaskRow {
   id: string;
@@ -9,6 +9,7 @@ interface TaskRow {
   title: string;
   description: string;
   status: string;
+  waiting_kind: string | null;
   priority: string;
   agent: string;
   branch_name: string | null;
@@ -25,6 +26,7 @@ function toTask(row: TaskRow): Task {
     title: row.title,
     description: row.description,
     status: row.status as TaskStatus,
+    waitingKind: row.status === "WAITING_USER" ? ((row.waiting_kind as WaitingKind | null) ?? "input") : null,
     priority: row.priority as Task["priority"],
     agent: row.agent as Task["agent"],
     branchName: row.branch_name,
@@ -92,13 +94,14 @@ export class TaskRepository {
     return rows.map(toTask);
   }
 
-  updateStatus(id: string, status: TaskStatus): Task {
+  updateStatus(id: string, status: TaskStatus, waitingKind: WaitingKind | null = null): Task {
     this.db
       .prepare(
-        `UPDATE tasks SET status = @status, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+        `UPDATE tasks SET status = @status, waiting_kind = @waitingKind,
+         updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
          WHERE id = @id`,
       )
-      .run({ id, status });
+      .run({ id, status, waitingKind: status === "WAITING_USER" ? (waitingKind ?? "input") : null });
     return this.getById(id);
   }
 

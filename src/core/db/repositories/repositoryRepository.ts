@@ -29,6 +29,12 @@ export class RepositoryRepository {
     return row ? toRecord(row) : null;
   }
 
+  getById(id: string): RepositoryRecord {
+    const row = this.db.prepare(`SELECT * FROM repositories WHERE id = ?`).get(id) as RepositoryRow | undefined;
+    if (!row) throw new Error(`repository ${id} not found`);
+    return toRecord(row);
+  }
+
   /** Returns the existing repository for `path`, registering a new one if needed. */
   ensure(path: string, name: string): RepositoryRecord {
     const existing = this.findByPath(path);
