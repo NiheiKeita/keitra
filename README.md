@@ -52,6 +52,14 @@ checks — not just "the agent stopped talking".
 | `keitra queue:process` | Resume tasks queued because agent capacity was full |
 | `keitra` / `keitra tui` | Launch the interactive terminal UI |
 | `keitra agent:test "<message>"` | Low-level: one raw round-trip to Claude Code over ACP |
+| `keitra init --repo <path> [--runtime host\|container]` | Write `.keitra/repository.yaml` for a repo (suggests `container` when Docker answers) |
+| `keitra daemon start` / `daemon stop` / `daemon status` | Start / stop / inspect keitrad, the background process |
+| `keitra chat "<message>"` | Talk to the secretary (needs keitrad); with no message, show the recent conversation |
+| `keitra task:diff <id> [--stat]` | Show a container task's verified changes |
+| `keitra task:checkout <id> [-b <branch>]` | Create a local branch from the verified result (doesn't switch to it) |
+| `keitra outbound:list [taskId]` / `outbound:show <id>` | List / show proposed pushes and PRs |
+| `keitra outbound:approve <id>` / `outbound:deny <id>` | Approve and run / decline a proposed push and PR |
+| `keitra container:test "<message>"` | Low-level: one round-trip to the agent inside a worker container |
 
 Every command accepts `--data-dir <path>` (default `~/.keitra`) and most
 accept `--repo-path <path>` (default: current directory). Run
@@ -61,6 +69,66 @@ Repository-specific settings — which skills apply by default, which test
 command gates completion, which paths are off-limits — live in
 `<repo>/.keitra/repository.yaml`; see the Phase 4/5/7 sections below for the
 format.
+
+## Secretary mode (develop in containers, verify outside, publish to GitHub)
+
+You talk to one secretary. Workers develop in a Docker container per task, Keitra verifies the
+result from the outside, and only after your approval does it push and open a pull request.
+
+```bash
+docker build -t keitra/worker:latest docker/worker   # worker image (once)
+cd /path/to/your/repo
+keitra init --repo .        # runtime: container when Docker answers
+keitra daemon start         # starts the secretary and the background process
+keitra chat "Fix the validation on the login screen"
+keitra                      # the TUI: n talks to the secretary, cards waiting on you come first
+```
+
+How it flows:
+
+1. **Secretary:** takes the conversation and creates tasks with Keitra's tools. It can only call
+   `keitra_` tools: it can't edit files or run commands, and there is no tool that approves anything.
+2. **Development:** a worker commits inside the task's container. Code goes in as a bundle; the
+   container never gets GitHub credentials or a git remote, only model auth (`CLAUDE_CODE_OAUTH_TOKEN`).
+3. **Verification:** the result comes out as a bundle into `refs/keitra/incoming/<task id>`, and
+   `test_command` is re-run in a separate container with no network, along with the forbidden-path
+   check. Failing tests go back to the worker with the log (`auto_retry`).
+4. **Review:** the agents in `review.reviewers` review the diff; blocking findings go back to the worker.
+5. **GitHub:** the push and PR are prepared as a proposal and the card shows "waiting for approval".
+   Only `a` in the TUI (`v` to read it, `d` to decline) or `keitra outbound:approve <id>` makes Keitra
+   push and open a draft PR. Saying "go ahead" in the chat is not an approval.
+
+keitrad tells the secretary when a task finishes or needs you, and the secretary reports briefly.
+Without keitrad, the TUI and `task:run` work as before.
+
+Example `.keitra/repository.yaml`:
+
+```yaml
+runtime: container
+test_command: npm test
+container:
+  setup_command: npm ci
+auto_retry:
+  max_attempts: 2          # retry up to twice when verification fails (0 turns it off)
+review:
+  reviewers: [codex, copilot]   # claude-code / codex / copilot / gemini / your own
+  block_on: must
+publish:
+  mode: propose_pr         # none keeps results local
+  draft: true
+```
+
+Custom reviewer CLIs can only be defined in `~/.keitra/config.yaml` (a repository's config can't
+name a host command):
+
+```yaml
+reviewers:
+  my-reviewer:
+    command: my-review-cli
+    args: ["--prompt", "{prompt}"]
+```
+
+The design is described in [docs/duet-architecture.ja.md](./docs/duet-architecture.ja.md) (Japanese).
 
 ## Development
 

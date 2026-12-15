@@ -53,6 +53,14 @@ keitra ask "Fix the off-by-one bug in the pagination code"
 | `keitra queue:process` | エージェント容量不足でキューに入ったタスクを再開 |
 | `keitra` / `keitra tui` | インタラクティブなターミナル UI を起動 |
 | `keitra agent:test "<message>"` | 低レベル: Claude Code へ ACP で 1 往復だけ送る |
+| `keitra init --repo <path> [--runtime host\|container]` | リポジトリに `.keitra/repository.yaml` を作る（Docker が動いていれば `container` を提案） |
+| `keitra daemon start` / `daemon stop` / `daemon status` | 常駐プロセス keitrad を起動 / 停止 / 状態表示 |
+| `keitra chat "<message>"` | 秘書に話しかける（keitrad が必要）。引数なしで最近の会話を表示 |
+| `keitra task:diff <id> [--stat]` | コンテナで作業したタスクの検証済み差分を見る |
+| `keitra task:checkout <id> [-b <branch>]` | 検証済みの結果からローカルブランチを作る（切り替えはしない） |
+| `keitra outbound:list [taskId]` / `outbound:show <id>` | 提案中の push/PR を一覧 / 内容表示 |
+| `keitra outbound:approve <id>` / `outbound:deny <id>` | 提案された push/PR を承認して実行 / 見送り |
+| `keitra container:test "<message>"` | 低レベル: ワーカーコンテナ内のエージェントへ 1 往復だけ送る |
 
 すべてのコマンドは `--data-dir <path>` を受け付けます
 (デフォルトは `~/.keitra`)。多くのコマンドは `--repo-path <path>` も
@@ -63,6 +71,65 @@ keitra ask "Fix the off-by-one bug in the pagination code"
 テストコマンド、触ってはいけないパスなどは
 `<repo>/.keitra/repository.yaml` に置きます。形式は下の Phase 4/5/7 を
 参照してください。
+
+## 秘書モード（コンテナで開発し、外側が確かめて GitHub に出す）
+
+一人の秘書と会話するだけで、開発はタスクごとの Docker コンテナの中で担当 AI が進め、
+Keitra 本体が外側で結果を確かめ、あなたの承認を得てから GitHub に push して PR を作ります。
+
+```bash
+docker build -t keitra/worker:latest docker/worker   # ワーカーイメージ（初回だけ）
+cd /path/to/your/repo
+keitra init --repo .        # Docker が動いていれば runtime: container で作成
+keitra daemon start         # 秘書と常駐プロセスを起動
+keitra chat "ログイン画面のバリデーションを直して"
+keitra                      # TUI。n で秘書との会話、あなた待ちのカードが上に並ぶ
+```
+
+流れは次のとおりです。
+
+1. **秘書:** 会話を受けて、Keitra のツールでタスクを作ります。秘書が使えるのは `keitra_` で始まるツールだけで、
+   ファイルの編集やコマンドの実行はできません。承認するツールもありません。
+2. **開発:** タスクごとのコンテナで担当 AI が作業してコミットします。コードはホストから bundle で持ち込み、
+   コンテナには GitHub の認証も git の remote も入りません。渡すのはモデルの認証（`CLAUDE_CODE_OAUTH_TOKEN`）だけです。
+3. **検証:** 成果は bundle で持ち出し、`refs/keitra/incoming/<タスクID>` に取り込みます。ネットワークのない別コンテナで
+   `test_command` を流し直し、触ってはいけないパスも確かめます。テストが落ちたら、ログを渡して自動でやり直させます（`auto_retry`）。
+4. **レビュー:** `review.reviewers` に書いたエージェントが差分をレビューし、直すべき指摘があれば担当 AI に戻します。
+5. **GitHub:** push と PR は提案として用意され、カードが「承認待ち」になります。TUI で `a`（`v` で内容、`d` で見送り）、
+   または `keitra outbound:approve <id>` を実行したときだけ、Keitra 本体が push して draft PR を作ります。
+   会話で「いいよ」と言っても承認にはなりません。
+
+keitrad はタスクの終了や「あなた待ち」を秘書に伝え、秘書が短く報告します。keitrad が止まっていても、
+TUI と `task:run` はこれまでどおり動きます。
+
+`.keitra/repository.yaml` の例:
+
+```yaml
+runtime: container
+test_command: npm test
+container:
+  setup_command: npm ci
+auto_retry:
+  max_attempts: 2          # 検証で落ちたら最大2回まで自動で直させる（0で無効）
+review:
+  reviewers: [codex, copilot]   # claude-code / codex / copilot / gemini / 自作
+  block_on: must
+publish:
+  mode: propose_pr         # none にすると結果は手元に置いたまま
+  draft: true
+```
+
+レビュー役に自作の CLI を使うときは、`~/.keitra/config.yaml` にだけ書けます
+（リポジトリの設定からはホストのコマンドを指定できません）。
+
+```yaml
+reviewers:
+  my-reviewer:
+    command: my-review-cli
+    args: ["--prompt", "{prompt}"]
+```
+
+設計の詳細は [docs/duet-architecture.ja.md](./docs/duet-architecture.ja.md) にあります。
 
 ## 開発
 

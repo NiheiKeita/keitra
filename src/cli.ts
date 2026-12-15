@@ -31,6 +31,7 @@ import { secretaryTools } from "./core/secretary/secretaryTools.js";
 import { McpToolServer } from "./core/secretary/mcpServer.js";
 import { SecretaryChat } from "./core/secretary/secretaryChat.js";
 import { launchTaskRun } from "./runtime/taskLauncher.js";
+import { dockerAvailable, writeRepositoryConfig } from "./runtime/repoInit.js";
 
 // `src/cli.ts` and its compiled `dist/cli.js` are both direct children of the
 // package root, so `<here>/../skills` resolves to `<root>/skills` either way.
@@ -48,12 +49,33 @@ program
   .command("init")
   .description("Initialize the Keitra data directory and database")
   .option("--data-dir <path>", "override the data directory (default: ~/.keitra)")
-  .action((opts: { dataDir?: string }) => {
+  .option("--repo <path>", "also write <repo>/.keitra/repository.yaml if it doesn't exist")
+  .option("--runtime <runtime>", "host or container (default: container when Docker answers, else host)")
+  .action((opts: { dataDir?: string; repo?: string; runtime?: string }) => {
     const core = KeitraCore.init(opts.dataDir);
     console.log(`Initialized Keitra data directory at ${core.paths.dataDir}`);
     console.log(`Database: ${core.paths.dbPath}`);
     console.log(`Config:   ${core.paths.configPath}`);
     core.close();
+    if (!opts.repo) return;
+    if (opts.runtime && opts.runtime !== "host" && opts.runtime !== "container") {
+      console.error("--runtime must be host or container");
+      process.exitCode = 1;
+      return;
+    }
+    const docker = dockerAvailable();
+    const runtime = (opts.runtime as "host" | "container" | undefined) ?? (docker ? "container" : "host");
+    const result = writeRepositoryConfig(opts.repo, runtime);
+    if (result.created) {
+      console.log(`Repo:     ${result.path} (runtime: ${runtime})`);
+    } else {
+      console.log(`Repo:     ${result.path} already exists; left as it is`);
+    }
+    if (runtime === "container" && !docker) {
+      console.log("Docker did not answer. Start Docker before running tasks in containers.");
+    } else if (runtime === "host" && docker && !opts.runtime) {
+      console.log("Tip: Docker is available; `runtime: container` isolates each task in its own container.");
+    }
   });
 
 program

@@ -105,8 +105,8 @@ clone でワーカーが作業し commit する。
 ### タスク
 1. `repositoryConfig.ts` に `runtime`（`host` | `container`、既定 `host`）と `container`（image, setup_command, network, memory, cpus）を追加
 2. `src/core/container/workspaceExchange.ts` の「持ち込み」部分
-   - ホストのリポジトリを `/src` に読み取り専用でマウント
-   - コンテナ内で `git -c safe.directory=/src clone --branch <base> /src /workspace`
+   - ホストで base branch の seed bundle を作り、`/in` に読み取り専用でマウント（実装時に `/src` マウント案から変更。設計書 5.1 参照）
+   - コンテナ内で `git clone --branch <base> /in/seed.bundle /workspace`
    - `git remote remove origin`、タスク branch の作成、`user.name` / `user.email` の設定
    - `forbidden_paths` に一致する tracked ファイルを `/workspace` から削除する（commit はしない。差分に出ないよう `git update-index --skip-worktree` で扱うか、方針を提示して私に確認すること）
    - `setup_command` の実行と結果のイベント記録

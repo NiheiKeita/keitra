@@ -55,7 +55,7 @@
 │                     │                                                           │
 │  ┌──────────────────▼──────── コンテナ keitra-task-<id> ──────────────────┐      │
 │  │  /workspace  … タスク専用の git clone（remote なし、認証情報なし）    │      │
-│  │  /src:ro     … ホストのリポジトリ（読み取り専用、clone 元）            │      │
+│  │  /in:ro      … ホストが作った seed.bundle（clone 元）                   │      │
 │  │  /out        … 成果の受け渡し用（bundle を置く）                        │      │
 │  │  claude-code-acp / codex app-server（ワーカー）                         │      │
 │  └─────────────────────────────────────────────────────────────────────────┘      │
@@ -130,7 +130,7 @@ container:
 | 実行ユーザー | 非 root（uid 1000） |
 | 権限 | `--cap-drop ALL`、`--security-opt no-new-privileges` |
 | Docker ソケット | マウントしない（コンテナからホストの Docker を操作させない） |
-| ホストのファイル | リポジトリを `/src` に読み取り専用で、作業領域とやり取り用ディレクトリだけ書き込み可 |
+| ホストのファイル | ホストのリポジトリはマウントしない。`/in`（seed.bundle、読み取り専用）と `/out`（成果の受け渡し）だけ |
 | リソース | `--memory` / `--cpus` / `--pids-limit` を必ず付ける |
 | ネットワーク | 既定は通常のブリッジ（依存のインストールに必要）。`network: none` も選べる |
 
@@ -157,12 +157,17 @@ API 課金になるため）、の3点で範囲を小さくします。
 
 ### 5.1 持ち込み（ホスト → コンテナ）
 
-1. ホストのリポジトリを `/src` に読み取り専用でマウント
-2. コンテナ内で `git -c safe.directory=/src clone --branch <base_branch> /src /workspace`（所有者の違う読み取り専用マウントからの clone なので safe.directory を明示する）
-3. `git -C /workspace remote remove origin`（push 先をなくす）
-4. `git switch -c keitra/task-<id>-<slug>`
-5. `.keitra/task.md`、`runtime-instructions.md`、skill ファイルを `/workspace/.keitra/` に書く（現行の `skillInjector` をそのまま使い、書き込み先だけ変える）
-6. `container.setup_command` があれば実行
+1. ホストで `git bundle create <exchange>/<id>/in/seed.bundle <base_branch>` を作る
+2. そのディレクトリを `/in` に読み取り専用でマウント（ホストのリポジトリそのものはマウントしない）
+3. コンテナ内で `git clone --branch <base_branch> /in/seed.bundle /workspace`
+4. `git -C /workspace remote remove origin`（push 先をなくす）
+5. `git switch -c keitra/task-<id>-<slug>`、`user.name` / `user.email` を設定
+6. `.keitra/task.md`、`runtime-instructions.md`、skill ファイルを `/workspace/.keitra/` に書き、`.git/info/exclude` に入れてコミットに混ざらないようにする
+7. `container.setup_command` があれば実行
+
+当初は「ホストのリポジトリを `/src` に読み取り専用でマウントして clone する」案でしたが、
+実装では bundle にしました。読み取り専用でも、ホストの `.git/config`、未追跡ファイル、
+`.env` などがコンテナから読めてしまうためです。bundle なら渡るのはコミット済みの履歴だけです。
 
 ホストの git worktree はこの時点では作りません。ホストの worktree を
 コンテナにマウントする案は採りません。worktree の `.git` はホストの本体
@@ -350,10 +355,22 @@ ACP の `session/new` には `mcpServers` を渡せるので、keitrad が小さ
 
 ---
 
-## 10. まだ決めていないこと
+## 10. 実装で決めたことと、まだ決めていないこと
 
-1. コンテナのネットワークを allowlist（npm レジストリと Anthropic API だけ等）にするか。プロキシを立てる必要があるので、最初は `default` / `none` の2択にしている
-2. モデル認証トークンの渡し方。`CLAUDE_CODE_OAUTH_TOKEN` を exec 時に渡す案で、ホスト側でどこから読むか（macOS キーチェーン、環境変数）
-3. Docker Desktop 以外（OrbStack、Colima）での動作確認
-4. 大きなリポジトリでの clone 時間。遅い場合は `/src` からの `--reference` やイメージへの依存キャッシュを検討
-5. 秘書の会話が長くなったときの要約のタイミング
+実装（Phase 10〜17）で決めたこと:
+
+1. **持ち込み:** `/src` マウントではなく seed bundle（5.1）
+2. **モデル認証:** `~/.keitra/config.yaml` の `container.auth_env` に書いた名前の環境変数だけを、`docker exec` のたびに名前で渡す（既定は `CLAUDE_CODE_OAUTH_TOKEN`）。値はコマンドラインにも DB にも残さない
+3. **自動リトライ:** 検証でテストが落ちた、またはコミット漏れのときは、ログを渡して同じコンテナで直させる（`auto_retry.max_attempts`、既定2回）。直らなければ秘書が原因を一行にまとめて相談する
+4. **相互レビュー:** レビュー役は `review.reviewers` で選ぶ。Claude Code と Codex は ACP、Copilot と Gemini は CLI。自作のレビュー CLI は `~/.keitra/config.yaml` にだけ書ける
+5. **承認の経路:** push/PR の承認は CLI（`outbound:approve`）と TUI（`a`）からだけ。秘書の MCP ツールにも keitrad のソケットにも承認の口はない。承認した内容のハッシュを保存し、実行直前に内容と ref が変わっていないかを確かめる
+6. **秘書の権限:** 秘書のセッションは空の作業ディレクトリで動き、`mcp__keitra__keitra_*` 以外のツール呼び出しはすべて拒否する
+7. **常駐:** keitrad はデータディレクトリごとに1つ。各タスクに最後に状態を変えたプロセスの pid を記録し、生きているプロセスが動かしているタスクには手を出さない
+
+まだ決めていないこと:
+
+1. コンテナのネットワークを allowlist（npm レジストリと Anthropic API だけ等）にするか。プロキシを立てる必要があるので、今は `default` / `none` の2択
+2. Docker Desktop 以外（OrbStack、Colima）での動作確認
+3. 大きなリポジトリでの clone 時間。遅い場合は shallow な seed bundle やイメージへの依存キャッシュを検討
+4. 秘書の会話が長くなったときの要約のタイミング（今は新しいセッションに直近20件と動いているタスクを渡している）
+5. 競争実装（同じ依頼を複数のエージェントに解かせる）、PR 後の CI 監視と修正、プレビュー起動は見送り中
