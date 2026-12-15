@@ -22,6 +22,7 @@ import {
 } from "./chat/chatModel.js";
 import { EMPTY_LINE, editLine, splitAtCursor, type LineOp, type LineState } from "./chat/lineEditor.js";
 import { Markdown } from "./chat/Markdown.js";
+import { continuesLine, historyStep, inputAction } from "./chat/keymap.js";
 import { useClock, useSpinner } from "./chat/useSpinner.js";
 
 export type ChatExit = "quit" | "tui";
@@ -279,8 +280,7 @@ export function ChatApp({ core, repoName, unavailable, send, onExit, nextEvent }
 
   const enter = (): void => {
     const text = lineRef.current.text;
-    // A trailing backslash means "new line", like in `claude`.
-    if (text.endsWith("\\")) {
+    if (continuesLine(text)) {
       edit({ type: "set", text: `${text.slice(0, -1)}\n` });
       return;
     }
@@ -290,84 +290,40 @@ export function ChatApp({ core, repoName, unavailable, send, onExit, nextEvent }
   };
 
   useInput((char, key) => {
-    if (key.ctrl) {
-      switch (char) {
-        case "c":
-          if (lineRef.current.text) edit({ type: "set", text: "" });
-          else quit("quit");
-          return;
-        case "d":
-          if (!lineRef.current.text) quit("quit");
-          else edit({ type: "delete" });
-          return;
-        case "a":
-          edit({ type: "home" });
-          return;
-        case "e":
-          edit({ type: "end" });
-          return;
-        case "w":
-          edit({ type: "deleteWord" });
-          return;
-        case "u":
-          edit({ type: "killToStart" });
-          return;
-        case "k":
-          edit({ type: "killToEnd" });
-          return;
-        case "l":
-          clearScreen();
-          return;
-        default:
-          return;
+    const action = inputAction(char, key, lineRef.current.text.length > 0);
+    if (!action) return;
+    switch (action.type) {
+      case "edit":
+        edit(action.op);
+        return;
+      case "enter":
+        enter();
+        return;
+      case "quit":
+        quit("quit");
+        return;
+      case "clearScreen":
+        clearScreen();
+        return;
+      case "complete": {
+        const completed = completeCommand(lineRef.current.text);
+        if (completed) edit({ type: "set", text: completed });
+        return;
       }
+      case "history": {
+        const step = historyStep(history.current, historyIndex.current, action.direction);
+        if (!step) return;
+        historyIndex.current = step.index;
+        edit({ type: "set", text: step.text });
+        return;
+      }
+      case "text":
+        action.parts.forEach((part, i) => {
+          if (i > 0) enter();
+          if (part) edit({ type: "insert", text: part });
+        });
+        return;
     }
-    if (key.return) {
-      enter();
-      return;
-    }
-    if (key.backspace) {
-      edit({ type: "backspace" });
-      return;
-    }
-    if (key.delete) {
-      // Most terminals send DEL for the Backspace key; Ink reports it as delete.
-      edit({ type: "backspace" });
-      return;
-    }
-    if (key.leftArrow) {
-      edit({ type: "left" });
-      return;
-    }
-    if (key.rightArrow) {
-      edit({ type: "right" });
-      return;
-    }
-    if (key.tab) {
-      const completed = completeCommand(lineRef.current.text);
-      if (completed) edit({ type: "set", text: completed });
-      return;
-    }
-    if (key.upArrow || key.downArrow) {
-      const h = history.current;
-      if (h.length === 0) return;
-      const current = historyIndex.current ?? h.length;
-      const next = Math.min(h.length, Math.max(0, current + (key.upArrow ? -1 : 1)));
-      historyIndex.current = next;
-      edit({ type: "set", text: next === h.length ? "" : (h[next] ?? "") });
-      return;
-    }
-    if (key.escape) {
-      if (lineRef.current.text) edit({ type: "set", text: "" });
-      return;
-    }
-    if (key.meta || !char) return;
-    // A chunk can carry Enter along with the text before it ("て\r").
-    const parts = char.split(/\r\n?|\n/);
-    parts.forEach((part, i) => {
-      if (i > 0) enter();
-      if (part) edit({ type: "insert", text: part });
-    });
   });
 
   const suggestions = suggestCommands(line.text);

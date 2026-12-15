@@ -6,7 +6,8 @@ import type { Task } from "../core/domain/task.js";
 import type { TaskStatus } from "../core/domain/status.js";
 import type { Notifier } from "../core/notify/notifier.js";
 import type { CalendarEvent } from "../core/calendar/calendarEvent.js";
-import { clockTime } from "../core/calendar/timeZone.js";
+import { byQueueOrder } from "../core/tasks/queueOrder.js";
+import { NOTIFY_ON, reminderNotice, statusNotice } from "./notices.js";
 import {
   DaemonRequestSchema,
   isProcessAlive,
@@ -36,9 +37,6 @@ export interface ReminderSource {
 
 const REMINDER_INTERVAL_MS = 60_000;
 
-/** Status changes worth telling the user about. */
-const NOTIFY_ON: ReadonlySet<string> = new Set(["DONE", "FAILED", "WAITING_USER"]);
-const WAITING_LABEL: Record<string, string> = { input: "あなたの返事待ち", review: "確認待ち", approval: "承認待ち" };
 
 export class DaemonAlreadyRunningError extends Error {
   constructor(readonly pid: number) {
@@ -63,7 +61,6 @@ const IN_FLIGHT: ReadonlySet<TaskStatus> = new Set([
   "PUBLISHING",
 ]);
 
-const PRIORITY_RANK: Record<string, number> = { urgent: 0, high: 1, normal: 2, low: 3 };
 const MAX_REQUEST_BYTES = 64 * 1024;
 
 /**
@@ -209,16 +206,10 @@ export class Keitrad {
         const to = typeof event.data.to === "string" ? event.data.to : "";
         if (!NOTIFY_ON.has(to)) continue;
         const task = this.core.taskService.get(event.taskId);
-        const label =
-          to === "WAITING_USER"
-            ? (WAITING_LABEL[String(event.data.waitingKind)] ?? "あなた待ち")
-            : to === "DONE"
-              ? "完了"
-              : "失敗";
-        const note = `「${task.title}」(${task.id}) が${label}になりました。`;
+        const notice = statusNotice(task, to, event.data.waitingKind);
         forwarded++;
-        this.opts.notifier?.notify("Keitra", `「${task.title}」が${label}になりました`);
-        this.tell(note, task.id);
+        this.opts.notifier?.notify("Keitra", notice.desktop);
+        this.tell(notice.note, task.id);
       }
     }
   }
@@ -233,11 +224,9 @@ export class Keitrad {
     try {
       const due = await reminders.due(new Date(now));
       for (const event of due) {
-        const minutes = Math.max(1, Math.round((event.start.getTime() - now) / 60_000));
-        const at = clockTime(event.start, reminders.timeZone);
-        const where = event.location ? `、場所: ${event.location}` : "";
-        this.opts.notifier?.notify("Keitra", `あと${minutes}分で「${event.title}」（${at}〜）`);
-        this.tell(`予定のお知らせ: もうすぐ「${event.title}」です（${at}から、あと${minutes}分${where}）。`);
+        const notice = reminderNotice(event, now, reminders.timeZone);
+        this.opts.notifier?.notify("Keitra", notice.desktop);
+        this.tell(notice.note);
       }
       return due.length;
     } catch (err) {
@@ -273,10 +262,7 @@ export class Keitrad {
           !this.driven(task) &&
           this.queuedForCapacity(task.id),
       )
-      .sort(
-        (a, b) =>
-          (PRIORITY_RANK[a.priority] ?? 9) - (PRIORITY_RANK[b.priority] ?? 9) || a.createdAt.localeCompare(b.createdAt),
-      );
+      .sort(byQueueOrder);
     for (const task of candidates) {
       if (!this.core.concurrencyGate.check(task.repositoryId).allowed) continue;
       this.launch(task.id, () => this.executor.resume(task.id, this.repoPathOf(task)));
