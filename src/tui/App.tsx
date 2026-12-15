@@ -9,8 +9,13 @@ import { usePolling } from "./hooks/usePolling.js";
 import { TaskListPane } from "./components/TaskListPane.js";
 import { AgentListPane } from "./components/AgentListPane.js";
 import { TaskDetailPane } from "./components/TaskDetailPane.js";
-import { ConversationPane, type ConversationTab } from "./components/ConversationPane.js";
+import {
+  ConversationPane,
+  MAX_LINES as CONVERSATION_MAX_LINES,
+  type ConversationTab,
+} from "./components/ConversationPane.js";
 import { InputBar } from "./components/InputBar.js";
+import { visibleTaskWindow } from "./taskWindow.js";
 
 export interface AppProps {
   core: KeitraCore;
@@ -123,28 +128,38 @@ export function App({ core, repoPath }: AppProps): React.JSX.Element {
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [conversationScrollOffset, setConversationScrollOffset] = useState(0);
 
-  const tasks = usePolling(() => core.taskService.list(), POLL_INTERVAL_MS);
+  const tasks = usePolling(() => core.taskService.list(), POLL_INTERVAL_MS, {
+    version: core.dataVersion,
+  });
   const activeTaskId = isComposingNewTask ? null : selectedTaskId ?? tasks[tasks.length - 1]?.id ?? null;
   const activeTask = tasks.find((t) => t.id === activeTaskId) ?? null;
   const tasksRef = useRef(tasks);
   const activeTaskRef = useRef(activeTask);
+  const activeTaskIdRef = useRef(activeTaskId);
   const lastRKeyRef = useRef<{ taskId: string; pressedAt: number } | null>(null);
 
+  const perTaskPolling = { version: core.dataVersion, key: activeTaskId ?? "" };
+  // The conversation pane only ever shows the newest events, so don't load
+  // (and JSON.parse) a long-running task's whole history on every refresh.
   const events = usePolling(
-    () => (activeTaskId ? core.events.listByTaskId(activeTaskId) : []),
+    () => (activeTaskId ? core.events.listRecentByTaskId(activeTaskId, CONVERSATION_MAX_LINES) : []),
     POLL_INTERVAL_MS,
+    perTaskPolling,
   );
   const messages = usePolling(
     () => (activeTaskId ? core.messageService.history(activeTaskId) : []),
     POLL_INTERVAL_MS,
+    perTaskPolling,
   );
   const sessions = usePolling(
     () => (activeTaskId ? core.sessions.listByTaskId(activeTaskId) : []),
     POLL_INTERVAL_MS,
+    perTaskPolling,
   );
 
   tasksRef.current = tasks;
   activeTaskRef.current = activeTask;
+  activeTaskIdRef.current = activeTaskId;
 
   useEffect(() => {
     setConversationScrollOffset(0);
@@ -174,8 +189,9 @@ export function App({ core, repoPath }: AppProps): React.JSX.Element {
 
       if (mouse.y < inputStartRow) {
         if (mouse.x > halfWidth) {
-          const clickedTask =
-            tasksRef.current.slice(-20)[mouse.y - topPaneStartRow - TASK_LIST_FIRST_ROW + 1];
+          const clickedTask = visibleTaskWindow(tasksRef.current, activeTaskIdRef.current)[
+            mouse.y - topPaneStartRow - TASK_LIST_FIRST_ROW + 1
+          ];
           if (clickedTask) {
             setSelectedTaskId(clickedTask.id);
             setIsComposingNewTask(false);

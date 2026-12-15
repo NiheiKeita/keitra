@@ -36,7 +36,14 @@ function toTask(row: TaskRow): Task {
 }
 
 export class TaskRepository {
-  constructor(private readonly db: KeitraDatabase) {}
+  // Prepared once: list() runs on every TUI poll tick.
+  private readonly listStmt;
+
+  constructor(private readonly db: KeitraDatabase) {
+    this.listStmt = db.prepare(
+      `SELECT * FROM tasks WHERE archived_at IS NULL ORDER BY created_at ASC`,
+    );
+  }
 
   create(input: NewTask): Task {
     const id = randomUUID();
@@ -74,9 +81,7 @@ export class TaskRepository {
   }
 
   list(): Task[] {
-    const rows = this.db
-      .prepare(`SELECT * FROM tasks WHERE archived_at IS NULL ORDER BY created_at ASC`)
-      .all() as TaskRow[];
+    const rows = this.listStmt.all() as TaskRow[];
     return rows.map(toTask);
   }
 

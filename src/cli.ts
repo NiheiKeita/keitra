@@ -527,7 +527,11 @@ async function launchTui(opts: { dataDir?: string; repoPath: string }): Promise<
   try {
     const { render } = await import("ink");
     const { App } = await import("./tui/App.js");
-    const instance = render(React.createElement(App, { core, repoPath: opts.repoPath }));
+    // incrementalRendering rewrites only the lines that changed instead of
+    // erasing and redrawing the whole frame, which removes most flicker.
+    const instance = render(React.createElement(App, { core, repoPath: opts.repoPath }), {
+      incrementalRendering: true,
+    });
     await instance.waitUntilExit();
   } finally {
     process.off("exit", leaveTuiFullScreen);

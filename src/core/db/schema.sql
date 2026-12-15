@@ -72,6 +72,11 @@ CREATE TABLE IF NOT EXISTS messages (
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
 
+-- Indexes for the per-task lookups the TUI polls several times a second.
+CREATE INDEX IF NOT EXISTS idx_messages_task_id ON messages(task_id, id);
+CREATE INDEX IF NOT EXISTS idx_agent_sessions_task_id ON agent_sessions(task_id, started_at);
+CREATE INDEX IF NOT EXISTS idx_agent_sessions_status ON agent_sessions(status);
+
 CREATE TABLE IF NOT EXISTS skills (
   name TEXT PRIMARY KEY,
   file_path TEXT NOT NULL,

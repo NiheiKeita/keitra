@@ -24,7 +24,18 @@ function toTaskEvent(row: TaskEventRow): TaskEvent {
 }
 
 export class EventRepository {
-  constructor(private readonly db: KeitraDatabase) {}
+  // Prepared once: listByTaskId/listRecentByTaskId run on every TUI poll tick.
+  private readonly listByTaskIdStmt;
+  private readonly listRecentByTaskIdStmt;
+
+  constructor(private readonly db: KeitraDatabase) {
+    this.listByTaskIdStmt = db.prepare(`SELECT * FROM task_events WHERE task_id = ? ORDER BY id ASC`);
+    this.listRecentByTaskIdStmt = db.prepare(
+      `SELECT * FROM (
+         SELECT * FROM task_events WHERE task_id = ? ORDER BY id DESC LIMIT ?
+       ) ORDER BY id ASC`,
+    );
+  }
 
   append(event: NewTaskEvent): TaskEvent {
     const stmt = this.db.prepare(
@@ -52,9 +63,13 @@ export class EventRepository {
   }
 
   listByTaskId(taskId: string): TaskEvent[] {
-    const rows = this.db
-      .prepare(`SELECT * FROM task_events WHERE task_id = ? ORDER BY id ASC`)
-      .all(taskId) as TaskEventRow[];
+    const rows = this.listByTaskIdStmt.all(taskId) as TaskEventRow[];
+    return rows.map(toTaskEvent);
+  }
+
+  /** The newest `limit` events for a task, oldest first. */
+  listRecentByTaskId(taskId: string, limit: number): TaskEvent[] {
+    const rows = this.listRecentByTaskIdStmt.all(taskId, limit) as TaskEventRow[];
     return rows.map(toTaskEvent);
   }
 }

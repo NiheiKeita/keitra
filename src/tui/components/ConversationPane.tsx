@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useMemo } from "react";
 import { Box, Text } from "ink";
 import type { Message } from "../../core/domain/task.js";
 import type { TaskEvent } from "../../core/domain/event.js";
@@ -14,25 +14,30 @@ export interface ConversationPaneProps {
 }
 
 /** Only the last N lines are ever rendered — avoids unbounded growth under heavy ACP traffic. */
-const MAX_LINES = 200;
+export const MAX_LINES = 200;
 const VISIBLE_LINES = 9;
 
-export function ConversationPane({
+function ConversationPaneImpl({
   tab,
   messages,
   events,
   focused,
   scrollOffset,
 }: ConversationPaneProps): React.JSX.Element {
-  const lines =
-    tab === "log"
-      ? events.slice(-MAX_LINES).map((e) => `${e.timestamp}  ${e.event}  ${e.actor}`)
-      : messages
-          .filter((m) => m.role === "user" || m.role === "agent")
-          .slice(-MAX_LINES)
-          .flatMap((m) =>
-            m.content.split(/\r?\n/).map((line, i) => (i === 0 ? `[${m.role}] ${line}` : line)),
-          );
+  // Splitting every message into lines is the most expensive part of a
+  // render; only redo it when the data or tab changes, not on each keystroke.
+  const lines = useMemo(
+    () =>
+      tab === "log"
+        ? events.slice(-MAX_LINES).map((e) => `${e.timestamp}  ${e.event}  ${e.actor}`)
+        : messages
+            .filter((m) => m.role === "user" || m.role === "agent")
+            .slice(-MAX_LINES)
+            .flatMap((m) =>
+              m.content.split(/\r?\n/).map((line, i) => (i === 0 ? `[${m.role}] ${line}` : line)),
+            ),
+    [tab, messages, events],
+  );
   const maxScrollOffset = Math.max(0, lines.length - VISIBLE_LINES);
   const clampedScrollOffset = Math.min(scrollOffset, maxScrollOffset);
   const start = Math.max(0, lines.length - VISIBLE_LINES - clampedScrollOffset);
@@ -64,3 +69,5 @@ export function ConversationPane({
     </Box>
   );
 }
+
+export const ConversationPane = React.memo(ConversationPaneImpl);

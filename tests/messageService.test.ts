@@ -1,5 +1,9 @@
-import { beforeEach, describe, expect, it } from "vitest";
-import { openDatabase, type KeitraDatabase } from "../src/core/db/connection.js";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  createDataVersionReader,
+  openDatabase,
+  type KeitraDatabase,
+} from "../src/core/db/connection.js";
 import { TaskRepository } from "../src/core/db/repositories/taskRepository.js";
 import { EventRepository } from "../src/core/db/repositories/eventRepository.js";
 import { MessageRepository } from "../src/core/db/repositories/messageRepository.js";
@@ -34,5 +38,46 @@ describe("MessageService", () => {
     service.send({ taskId, role: "agent", content: "done" }, "claude-code");
     const events = new EventRepository(db).listByTaskId(taskId);
     expect(events.some((e) => e.event === "AGENT_MESSAGE_RECEIVED")).toBe(true);
+  });
+
+  describe("stream", () => {
+    beforeEach(() => vi.useFakeTimers());
+    afterEach(() => vi.useRealTimers());
+
+    it("writes partial content while streaming and the event only on finish", () => {
+      const reply = service.stream({ taskId, role: "agent" }, "claude-code", 100);
+      reply.append("hel");
+      expect(service.history(taskId)).toHaveLength(0);
+
+      vi.advanceTimersByTime(100);
+      expect(service.history(taskId).map((m) => m.content)).toEqual(["hel"]);
+      const eventsBefore = new EventRepository(db).listByTaskId(taskId);
+      expect(eventsBefore.some((e) => e.event === "AGENT_MESSAGE_RECEIVED")).toBe(false);
+
+      reply.append("lo");
+      const final = reply.finish();
+      expect(final.content).toBe("hello");
+      expect(service.history(taskId).map((m) => m.content)).toEqual(["hello"]);
+      const received = new EventRepository(db)
+        .listByTaskId(taskId)
+        .filter((e) => e.event === "AGENT_MESSAGE_RECEIVED");
+      expect(received).toHaveLength(1);
+      expect(received[0]!.data.messageId).toBe(final.id);
+    });
+
+    it("still saves one message when nothing was streamed", () => {
+      const reply = service.stream({ taskId, role: "agent" }, "claude-code", 100);
+      reply.finish();
+      reply.finish();
+      expect(service.history(taskId).map((m) => m.content)).toEqual([""]);
+    });
+  });
+
+  it("changes the data version when the DB is written", () => {
+    const version = createDataVersionReader(db);
+    const before = version();
+    expect(version()).toBe(before);
+    service.send({ taskId, role: "user", content: "hi" }, "user");
+    expect(version()).not.toBe(before);
   });
 });

@@ -13,7 +13,7 @@ const STATUS_COLORS: Record<AgentSession["status"], string> = {
   crashed: "red",
 };
 
-export function AgentListPane({ sessions }: AgentListPaneProps): React.JSX.Element {
+function AgentListPaneImpl({ sessions }: AgentListPaneProps): React.JSX.Element {
   return (
     <Box flexDirection="column" borderStyle="round" borderColor="gray" width="50%">
       <Text bold>Agent一覧</Text>
@@ -26,3 +26,5 @@ export function AgentListPane({ sessions }: AgentListPaneProps): React.JSX.Eleme
     </Box>
   );
 }
+
+export const AgentListPane = React.memo(AgentListPaneImpl);
