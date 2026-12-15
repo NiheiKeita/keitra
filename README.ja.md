@@ -54,6 +54,7 @@ keitra ask "Fix the off-by-one bug in the pagination code"
 | `keitra queue:process` | エージェント容量不足でキューに入ったタスクを再開 |
 | `keitra` | 秘書との会話画面を開く（必要なら keitrad を起動） |
 | `keitra tui` | 全タスクのカード表示を開く |
+| `keitra calendar:add <outlook\|google\|icloud> [url]` | 公開したカレンダーのICSアドレスを設定に足し、読めるか確かめる |
 | `keitra calendar:check [--hours n]` | 設定したカレンダーを読み、この先の予定を表示する |
 | `keitra agent:test "<message>"` | 低レベル: Claude Code へ ACP で 1 往復だけ送る |
 | `keitra init --repo <path> [--runtime host\|container]` | リポジトリに `.keitra/repository.yaml` を作る（Docker が動いていれば `container` を提案） |
@@ -148,16 +149,37 @@ reviewers:
 
 ### カレンダー
 
-`~/.keitra/config.yaml` に読み込み元を一つ以上書き、`keitra calendar:check` で読めるか確かめます。
+#### Outlook の場合
+
+1. ブラウザで Outlook（outlook.office.com か outlook.live.com）を開き、右上の歯車 > **予定表** > **共有予定表** を開きます。
+2. **予定表を公開する** で予定表を選び、権限は **タイトルと場所を表示可能** か **すべての詳細を表示可能** にして **公開** を押します。
+   「空き時間情報のみ」だと予定が「予定あり」としか出ず、秘書が何の予定か言えません。
+3. 出てきたリンクのうち **ICS** のほうをコピーします（HTML のほうではありません）。
+4. ターミナルで次を実行し、聞かれたらアドレスを貼り付けます。アドレスを引数に書かないので、シェルの履歴に残りません。
+
+   ```sh
+   keitra calendar:add outlook
+   ```
+
+   読めると、この先 7 日の予定の数と次の予定が出て、`~/.keitra/config.yaml` に保存されます。
+   読めないときは保存しません。keitrad が動いていたら、`keitra daemon stop` のあと `keitra` で起動し直すと反映されます。
+
+会社のアカウントでは、管理者が予定表の公開を止めていることがあります。その場合は「予定表を公開する」が出ないか、公開できません。
+Outlook の「Tokyo Standard Time」のような時刻の書き方にも対応しています。Outlook 側で変えた予定が ICS に出るまで、少し時間がかかることがあります。
+
+#### ほかのカレンダーや、複数を並べる場合
+
+`keitra calendar:add google` や `keitra calendar:add icloud` で足せます。何回でも実行でき、すべての予定をまとめて見ます。
+ICS ファイルやコマンドから読むときは、`~/.keitra/config.yaml` に直接書き、`keitra calendar:check` で読めるか確かめます。
 
 ```yaml
 calendar:
   remind_minutes_before: 10
   sources:
+    - type: outlook    # 上の手順（keitra calendar:add outlook）で足したもの
+      url: https://outlook.office365.com/owa/calendar/.../calendar.ics
     - type: google     # 設定 > カレンダー > 「iCal 形式の非公開アドレス」
       url: https://calendar.google.com/calendar/ical/.../basic.ics
-    - type: outlook    # Outlook on the web > 設定 > 予定表 > 共有予定表 > 予定表を公開 > ICS
-      url: https://outlook.office365.com/owa/calendar/.../calendar.ics
     - type: icloud     # カレンダー > 共有 > 公開カレンダー（webcal:// のままで大丈夫）
       url: webcal://p01-caldav.icloud.com/published/2/...
     - type: ics        # 任意の .ics ファイルか URL

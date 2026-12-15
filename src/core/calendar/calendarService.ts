@@ -104,3 +104,27 @@ export class CalendarReminder {
     return due;
   }
 }
+
+/** Titles Outlook (and others) publish when only free/busy is shared. */
+const AVAILABILITY_TITLES = new Set([
+  "busy",
+  "tentative",
+  "free",
+  "away",
+  "out of office",
+  "working elsewhere",
+  "予定あり",
+  "仮の予定",
+  "空き時間",
+  "外出中",
+  "不在",
+  "他の場所で作業中",
+]);
+
+/**
+ * True when every event is just "Busy"/"予定あり" and the like: the calendar
+ * was published as availability only, so the secretary can't say what's next.
+ */
+export function looksAvailabilityOnly(events: CalendarEvent[]): boolean {
+  return events.length > 0 && events.every((e) => AVAILABILITY_TITLES.has(e.title.trim().toLowerCase()));
+}

@@ -151,7 +151,7 @@ export function secretaryTools(core: KeitraCore, launcher: TaskLauncher, calenda
       schema: z.object({ hours: z.number().int().min(1).max(168).optional() }).strict(),
       run: async (args: { hours?: number }) => {
         if (!calendar?.configured) {
-          return json({ configured: false, note: "No calendar is set up. The user can add one under calendar: in ~/.keitra/config.yaml." });
+          return json({ configured: false, note: "No calendar is set up. The user can add one by running `keitra calendar:add outlook` (or google / icloud) in a terminal." });
         }
         const now = new Date();
         const { events, errors } = await calendar.upcoming(now, new Date(now.getTime() + (args.hours ?? 24) * 60 * 60 * 1000));

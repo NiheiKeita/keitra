@@ -1,5 +1,6 @@
 import type { CalendarEvent } from "./calendarEvent.js";
 import { isValidTimeZone, wallToInstant } from "./timeZone.js";
+import { ianaFromWindowsZone } from "./windowsZones.js";
 
 /**
  * A small iCalendar (RFC 5545) reader for what calendars actually export:
@@ -79,8 +80,16 @@ function parseTime(value: string, params: Record<string, string>, fallbackZone: 
   if (!dt) return null;
   const wall = Date.UTC(Number(dt[1]), Number(dt[2]) - 1, Number(dt[3]), Number(dt[4]), Number(dt[5]), Number(dt[6]));
   if (dt[7] === "Z") return { wall, zone: "UTC", allDay: false };
-  const tzid = params.TZID;
-  return { wall, zone: tzid && isValidTimeZone(tzid) ? tzid : fallbackZone, allDay: false };
+  return { wall, zone: zoneFor(params.TZID, fallbackZone), allDay: false };
+}
+
+/** The IANA zone for a TZID: as is, from an Outlook/Windows name, or the fallback. */
+function zoneFor(tzid: string | undefined, fallbackZone: string): string {
+  if (!tzid) return fallbackZone;
+  const name = tzid.replace(/^"(.*)"$/, "$1");
+  if (isValidTimeZone(name)) return name;
+  const mapped = ianaFromWindowsZone(name);
+  return mapped && isValidTimeZone(mapped) ? mapped : fallbackZone;
 }
 
 function instant(t: WallTime): number {

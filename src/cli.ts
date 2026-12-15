@@ -28,7 +28,9 @@ import { daemonPaths, readDaemonPid, sendDaemonRequest } from "./daemon/daemonCl
 import { secretaryTools } from "./core/secretary/secretaryTools.js";
 import { McpToolServer } from "./core/secretary/mcpServer.js";
 import { SecretaryChat } from "./core/secretary/secretaryChat.js";
-import { CalendarReminder, CalendarService } from "./core/calendar/calendarService.js";
+import { CalendarReminder, CalendarService, looksAvailabilityOnly } from "./core/calendar/calendarService.js";
+import { addCalendarSource, CALENDAR_PROVIDERS, checkCalendarUrl, maskCalendarUrl, type CalendarProvider } from "./core/config/calendarSetup.js";
+import { createInterface } from "node:readline/promises";
 import { clockTime, dateTimeLabel } from "./core/calendar/timeZone.js";
 import { desktopNotifier } from "./core/notify/desktopNotifier.js";
 import { chatUnavailableReason, registerRepo, sendToSecretary } from "./runtime/chatSession.js";
@@ -908,7 +910,7 @@ program
     try {
       const calendar = CalendarService.fromConfig(core.config.calendar);
       if (!calendar.configured) {
-        console.log(`No calendar set up. Add one under calendar.sources in ${core.paths.configPath} (see README).`);
+        console.log(`No calendar set up. Add one with \`keitra calendar:add outlook\` (or google / icloud), or under calendar.sources in ${core.paths.configPath}.`);
         return;
       }
       const now = new Date();
@@ -919,7 +921,86 @@ program
         const when = e.allDay ? `${dateTimeLabel(e.start, calendar.timeZone).split(" ")[0]} (all day)` : dateTimeLabel(e.start, calendar.timeZone);
         console.log(`${when}  ${e.title}  [${e.source}]`);
       }
+      if (looksAvailabilityOnly(events)) console.log(AVAILABILITY_ONLY_HINT);
       if (errors.length) process.exitCode = 1;
+    } finally {
+      core.close();
+    }
+  });
+
+const AVAILABILITY_ONLY_HINT =
+  "All events show only as busy/予定あり: the calendar was published as availability only. " +
+  "Publish it again with 'Can view titles and locations' (タイトルと場所を表示可能) or 'Can view all details' so Keitra can say what's next.";
+
+program
+  .command("calendar:add")
+  .description("Add a published calendar (Outlook, Google, iCloud) to ~/.keitra/config.yaml and check it can be read")
+  .argument("<type>", `where it comes from: ${CALENDAR_PROVIDERS.join(", ")}`)
+  .argument("[url]", "the ICS address; leave it out to paste it at a prompt (keeps it out of shell history)")
+  .option("--name <name>", "a label for this calendar, e.g. work")
+  .option("--force", "save it even if it can't be read right now")
+  .option("--data-dir <path>", "override the data directory (default: ~/.keitra)")
+  .action(async (type: string, url: string | undefined, opts: { name?: string; force?: boolean; dataDir?: string }) => {
+    if (!(CALENDAR_PROVIDERS as readonly string[]).includes(type)) {
+      console.error(`Unknown calendar type "${type}". Use one of: ${CALENDAR_PROVIDERS.join(", ")} (or edit config.yaml for ics/command).`);
+      process.exitCode = 1;
+      return;
+    }
+    let address = url;
+    if (!address) {
+      const rl = createInterface({ input: process.stdin, output: process.stdout });
+      try {
+        address = (await rl.question("ICSのアドレスを貼り付けてEnter (ICS address): ")).trim();
+      } finally {
+        rl.close();
+      }
+    }
+    let checked: string;
+    try {
+      checked = checkCalendarUrl(address ?? "");
+    } catch (err) {
+      console.error(err instanceof Error ? err.message : String(err));
+      process.exitCode = 1;
+      return;
+    }
+    const core = KeitraCore.open(opts.dataDir);
+    try {
+      const label = `${type} (${maskCalendarUrl(checked)})`;
+      // Read it before saving, so a mistyped address doesn't sit in the config failing every few minutes.
+      const calendar = CalendarService.fromConfig({
+        ...core.config.calendar,
+        sources: [{ type: type as CalendarProvider, url: checked, ...(opts.name ? { name: opts.name } : {}) }],
+      });
+      const now = new Date();
+      const { events, errors } = await calendar.upcoming(now, new Date(now.getTime() + 7 * 24 * 3_600_000));
+      if (errors.length && !opts.force) {
+        for (const e of errors) console.error(`Couldn't read ${label}: ${e.message}`);
+        console.error("Not saved. Check that you copied the ICS link (not the HTML one) and that the calendar is still published.");
+        console.error("To save it anyway, run again with --force.");
+        process.exitCode = 1;
+        return;
+      }
+      const result = addCalendarSource(core.paths.configPath, core.paths.dataDir, {
+        type: type as CalendarProvider,
+        url: checked,
+        name: opts.name,
+      });
+      console.log(result.added ? `Added ${label} to ${core.paths.configPath}.` : `${label} is already set up.`);
+      if (errors.length) {
+        console.log("Saved without reading it (--force).");
+      } else if (events.length === 0) {
+        console.log(`Read it, and there are no events in the next 7 days (${calendar.timeZone}).`);
+      } else {
+        console.log(`Read it: ${events.length} events in the next 7 days. Next up:`);
+        for (const e of events.slice(0, 3)) {
+          const when = e.allDay ? `${dateTimeLabel(e.start, calendar.timeZone).split(" ")[0]} (all day)` : dateTimeLabel(e.start, calendar.timeZone);
+          console.log(`  ${when}  ${e.title}`);
+        }
+        if (looksAvailabilityOnly(events)) console.log(AVAILABILITY_ONLY_HINT);
+      }
+      if (readDaemonPid(daemonPaths(core.paths.dataDir))) {
+        console.log("keitrad is running: restart it to pick this up (`keitra daemon stop`, then `keitra`).");
+      }
     } finally {
       core.close();
     }

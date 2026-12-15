@@ -54,6 +54,7 @@ checks — not just "the agent stopped talking".
 | `keitra queue:process` | Resume tasks queued because agent capacity was full |
 | `keitra` | Talk to the secretary (starts keitrad if needed) |
 | `keitra tui` | Launch the card view of every task |
+| `keitra calendar:add <outlook\|google\|icloud> [url]` | Add a published calendar's ICS address to the config and check it can be read |
 | `keitra calendar:check [--hours n]` | Read the configured calendars and list what's coming up |
 | `keitra agent:test "<message>"` | Low-level: one raw round-trip to Claude Code over ACP |
 | `keitra init --repo <path> [--runtime host\|container]` | Write `.keitra/repository.yaml` for a repo (suggests `container` when Docker answers) |
@@ -151,16 +152,37 @@ reviewers:
 
 ### Calendar
 
-Add one or more sources to `~/.keitra/config.yaml`, then check them with `keitra calendar:check`:
+#### Outlook
+
+1. Open Outlook on the web (outlook.office.com or outlook.live.com), then the gear > **Calendar** > **Shared calendars**.
+2. Under **Publish a calendar**, pick the calendar and **Can view titles and locations** or **Can view all details**,
+   then **Publish**. With "Can view when I'm busy" every event just says Busy, so the secretary can't say what's next.
+3. Copy the **ICS** link (not the HTML one).
+4. Run this and paste the address when asked. Leaving it off the command line keeps it out of your shell history.
+
+   ```sh
+   keitra calendar:add outlook
+   ```
+
+   If it can be read, you see how many events are in the next 7 days and what's next, and it's saved to
+   `~/.keitra/config.yaml`. If not, nothing is saved. If keitrad is running, restart it (`keitra daemon stop`, then `keitra`).
+
+Work accounts may have calendar publishing turned off by an admin. Outlook's Windows time zone names
+("Tokyo Standard Time") are understood. Changes in Outlook can take a while to show up in the ICS feed.
+
+#### Other calendars, or several at once
+
+`keitra calendar:add google` and `keitra calendar:add icloud` work the same way; run it as many times as you like and
+all events are read together. For an ICS file or a command, edit `~/.keitra/config.yaml` and check with `keitra calendar:check`:
 
 ```yaml
 calendar:
   remind_minutes_before: 10
   sources:
+    - type: outlook    # added with keitra calendar:add outlook (above)
+      url: https://outlook.office365.com/owa/calendar/.../calendar.ics
     - type: google     # Settings > your calendar > "Secret address in iCal format"
       url: https://calendar.google.com/calendar/ical/.../basic.ics
-    - type: outlook    # Outlook on the web > Settings > Calendar > Shared calendars > Publish a calendar > ICS
-      url: https://outlook.office365.com/owa/calendar/.../calendar.ics
     - type: icloud     # Calendar > share > Public Calendar (webcal:// is fine)
       url: webcal://p01-caldav.icloud.com/published/2/...
     - type: ics        # any .ics file or URL

@@ -112,7 +112,12 @@ export function loadConfig(configPath: string, dataDir: string): KeitraConfig {
   if (!existsSync(configPath)) {
     return defaultConfig(dataDir);
   }
-  const raw = parse(readFileSync(configPath, "utf-8"));
+  return parseConfig(readFileSync(configPath, "utf-8"));
+}
+
+/** Validates config YAML text (throws with zod's message when it doesn't fit). */
+export function parseConfig(text: string): KeitraConfig {
+  const raw = parse(text);
   return ConfigSchema.parse(raw ?? {});
 }
 
